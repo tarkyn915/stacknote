@@ -1,0 +1,75 @@
+export type Color = 'auto' | 'yellow' | 'green' | 'blue' | 'pink' | 'purple' | 'teal' | 'orange' | 'red' | 'dark'
+export type Paint = Exclude<Color, 'auto'>
+
+export interface Note {
+  id: number
+  content: string
+  color: Color
+  is_pinned: boolean
+  status: string
+  tag: string | null
+  start_at: string | null
+  scheduled_at: string | null
+  is_archived: boolean
+  completed_at: string | null
+  in_progress: boolean
+  created_at: string
+  updated_at: string
+}
+
+export type NotePatch = Partial<
+  Pick<Note, 'content' | 'color' | 'is_pinned' | 'status' | 'tag' | 'start_at' | 'scheduled_at' | 'is_archived' | 'in_progress' | 'completed_at'>
+>
+
+export interface Column {
+  id: string
+  name: string
+  color: Paint
+}
+
+export interface Tag {
+  id: string
+  name: string
+  color: Paint
+}
+
+export interface User {
+  id: number
+  username: string
+  role: 'admin' | 'user'
+  created_at: string
+}
+
+export type SaveState = 'dirty' | 'saving' | 'saved' | 'error'
+
+export const COLUMN_MIME = 'application/x-column'
+
+export const COLORS: Record<Paint, { hex: string; ink: string }> = {
+  yellow: { hex: '#EAB308', ink: '#1C1917' },
+  green: { hex: '#6B9E78', ink: '#10240F' },
+  blue: { hex: '#7CC4E8', ink: '#0F2537' },
+  pink: { hex: '#F0A8C8', ink: '#3B0A22' },
+  purple: { hex: '#B9A3F5', ink: '#2A1859' },
+  teal: { hex: '#6FCFC3', ink: '#0B3B36' },
+  orange: { hex: '#F6A65B', ink: '#3D1C00' },
+  red: { hex: '#F08C8C', ink: '#3F0A0A' },
+  dark: { hex: '#374151', ink: '#F3F4F6' },
+}
+
+export const COLOR_LIST = Object.keys(COLORS) as Paint[]
+
+export const pickState = (n: Note): NotePatch => ({
+  status: n.status,
+  completed_at: n.completed_at,
+  is_pinned: n.is_pinned,
+  in_progress: n.in_progress,
+  is_archived: n.is_archived,
+  tag: n.tag,
+})
+
+export const noteColors = (note: Note, columns: Column[], tags: Tag[]) => {
+  const tag = tags.find((t) => t.id === note.tag)
+  const col = columns.find((c) => c.id === note.status)
+  const c = tag ? tag.color : note.color === 'auto' ? col?.color ?? 'yellow' : (note.color as Paint)
+  return COLORS[c] ?? COLORS.yellow
+}

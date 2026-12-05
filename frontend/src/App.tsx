@@ -1,0 +1,1123 @@
+import { ChevronDown, MoreHorizontal, Plus, Search, X } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react'
+import { flushSync } from 'react-dom'
+import { AccountModal, type AccountTab, type Preferences } from './components/AccountModal'
+import { ArchiveModal } from './components/ArchiveModal'
+import { TagsModal } from './components/TagsModal'
+import { BoardColumn } from './components/BoardColumn'
+import { HistoryGroup } from './components/HistoryGroup'
+import { Login } from './components/Login'
+import { NoteCard } from './components/NoteCard'
+import { QuickCapture } from './components/QuickCapture'
+import { ToastBar } from './components/ToastBar'
+import { Widget } from './components/Widget'
+import { api, ApiError, getKey, setKey } from './lib/api'
+import { groupNotesByDay } from './lib/noteDays'
+import { flipCards, snapshotCards } from './lib/flip'
+import { ghostState } from './lib/ghost'
+import { subscribeToast, toast } from './lib/toast'
+import { formatStackDay } from './lib/time'
+import { useCanHover } from './lib/useCanHover'
+import type { Column, Note, NotePatch, SaveState, Tag, User } from './types'
+import { COLUMN_MIME, COLORS, pickState } from './types'
+
+type Phase = 'checking' | 'login' | 'ready' | 'offline'
+
+const SAVE_DELAY = 500
+const RESTORED_KEY = 'sticky-notes:data-restored'
+const preferenceKey = (id: number) => `preferences:${id}`
+const readPreferences = (id: number): Preferences => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(preferenceKey(id)) ?? 'null') as Partial<Preferences> | null
+    return {
+      theme: saved?.theme === 'dark' || saved?.theme === 'light' ? saved.theme : 'system',
+      shortcuts: saved?.shortcuts !== false,
+    }
+  } catch {
+    return { theme: 'system', shortcuts: true }
+  }
+}
+const upsert = (map: Record<number, SaveState>, id: number, state?: SaveState) => {
+  const next = { ...map }
+  if (state) next[id] = state
+  else delete next[id]
+  return next
+}
+const notePatch = (note: Note): NotePatch => ({
+  ...pickState(note),
+  content: note.content,
+  color: note.color,
+  start_at: note.start_at,
+  scheduled_at: note.scheduled_at,
+})
+
+const useCanDrag = () => {
+  const [can, setCan] = useState(() => matchMedia('(hover: hover) and (pointer: fine)').matches)
+  useEffect(() => {
+    const mq = matchMedia('(hover: hover) and (pointer: fine)')
+    const onChange = () => setCan(mq.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+  return can
+}
+
+export default function App() {
+  const canDrag = useCanDrag()
+  const canHover = useCanHover()
+  const [mobileSearch, setMobileSearch] = useState(false)
+  const mobileSearchRef = useRef<HTMLDivElement>(null)
+  const [mobile, setMobile] = useState(() => matchMedia('(max-width: 768px)').matches)
+  useEffect(() => {
+    const mq = matchMedia('(max-width: 768px)')
+    const onChange = () => setMobile(mq.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+  const [tab, setTab] = useState<string | null>(null)
+  const [phase, setPhase] = useState<Phase>(getKey() ? 'checking' : 'login')
+  const [notes, setNotes] = useState<Note[]>([])
+  const [columns, setColumns] = useState<Column[]>([])
+  const [tags, setTags] = useState<Tag[]>([])
+  const [tagsOpen, setTagsOpen] = useState(false)
+  const [accountOpen, setAccountOpen] = useState(false)
+  const [accountTab, setAccountTab] = useState<AccountTab>('account')
+  const [preferences, setPreferences] = useState<Preferences>({ theme: 'system', shortcuts: true })
+  const [user, setUser] = useState<User | null>(null)
+  const [moreOpen, setMoreOpen] = useState(false)
+  const [userOpen, setUserOpen] = useState(false)
+  const [toastState, setToastState] = useState<{ msg: string; undo?: () => void; key: number } | null>(null)
+  useEffect(() => subscribeToast((msg, undo) => setToastState(msg ? { msg, undo, key: Date.now() } : null)), [])
+  useEffect(() => {
+    if (phase !== 'ready') return
+    try {
+      const message = sessionStorage.getItem(RESTORED_KEY)
+      if (!message) return
+      sessionStorage.removeItem(RESTORED_KEY)
+      toast(message)
+    } catch {
+      // Storage can be unavailable in restricted browser sessions.
+    }
+  }, [phase])
+  const savedTags = useRef(new Map<string, Tag>())
+  const savedTimers = useRef(new Map<number, ReturnType<typeof setTimeout>>())
+  const [saveStates, setSaveStates] = useState<Record<number, SaveState>>({})
+  const [focusId, setFocusId] = useState<number | null>(null)
+  const [notice, setNotice] = useState('')
+  const [adding, setAdding] = useState(false)
+  const [dragCol, setDragCol] = useState<string | null>(null)
+  const [dragNote, setDragNote] = useState<{ id: number; from: string } | null>(null)
+  const [dropTarget, setDropTarget] = useState<{ col: string; target?: number; before: boolean } | null>(null)
+  const endDragNote = useCallback(() => {
+    setDragNote(null)
+    setDropTarget(null)
+  }, [])
+  useEffect(() => {
+    const clear = () => endDragNote()
+    window.addEventListener('dragend', clear, true)
+    return () => window.removeEventListener('dragend', clear, true)
+  }, [endDragNote])
+  const [archiveOpen, setArchiveOpen] = useState(false)
+  const [captureOpen, setCaptureOpen] = useState(false)
+  const [query, setQueryValue] = useState('')
+  const [expandedDays, setExpandedDays] = useState<Set<string>>(() => new Set())
+  const [searchClosedDays, setSearchClosedDays] = useState<Set<string>>(() => new Set())
+  const [today, setToday] = useState(() => new Date().toDateString())
+  const [searchFocus, setSearchFocus] = useState(false)
+  const searchRef = useRef<HTMLInputElement>(null)
+
+  const setQuery = (value: string) => {
+    setQueryValue(value)
+    setSearchClosedDays(new Set())
+  }
+
+  useEffect(() => {
+    const update = () => setToday(new Date().toDateString())
+    const timer = setInterval(update, 60000)
+    window.addEventListener('focus', update)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('focus', update)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!mobileSearch) return
+    const onDown = (e: PointerEvent) => {
+      if (mobileSearchRef.current?.contains(e.target as Node)) return
+      mobileSearchRef.current?.querySelector('input')?.blur()
+      if (!query) setMobileSearch(false)
+    }
+    document.addEventListener('pointerdown', onDown, true)
+    return () => document.removeEventListener('pointerdown', onDown, true)
+  }, [mobileSearch, query])
+
+  const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>())
+  const queued = useRef(new Map<number, NotePatch>())
+  const inFlight = useRef(new Map<number, { keepalive: boolean }>())
+  const deletedIds = useRef(new Set<number>())
+  const writeVersion = useRef(0)
+  const sessionVersion = useRef(0)
+  const loggingOut = useRef(false)
+  const noticeTimer = useRef<ReturnType<typeof setTimeout>>()
+  const mounted = useRef(false)
+  const notesRef = useRef(notes)
+  const saveStatesRef = useRef(saveStates)
+  useEffect(() => {
+    notesRef.current = notes
+    saveStatesRef.current = saveStates
+  })
+
+  const load = useCallback(
+    () =>
+      api.me().then((user) => {
+        setUser(user)
+        setPreferences(readPreferences(user.id))
+        return Promise.all([api.list(), api.columns(), api.tags()])
+      }).then(
+        ([notes, columns, tags]) => {
+          setNotes(notes)
+          setColumns(columns)
+          setTags(tags)
+          savedTags.current = new Map(tags.map((t) => [t.id, t]))
+          setPhase('ready')
+        },
+        (err: unknown) => {
+          const unauthorized = err instanceof ApiError && err.status === 401
+          if (unauthorized) setKey(null)
+          setPhase(unauthorized ? 'login' : 'offline')
+        },
+      ),
+    [],
+  )
+
+  useEffect(() => {
+    if (phase === 'checking') void load()
+  }, [phase, load])
+
+  useEffect(() => {
+    const media = matchMedia('(prefers-color-scheme: dark)')
+    const apply = () => {
+      document.documentElement.dataset.theme = preferences.theme === 'system' ? (media.matches ? 'dark' : 'light') : preferences.theme
+    }
+    apply()
+    media.addEventListener('change', apply)
+    return () => media.removeEventListener('change', apply)
+  }, [preferences.theme])
+
+  const updatePreferences = (next: Preferences) => {
+    setPreferences(next)
+    if (user) localStorage.setItem(preferenceKey(user.id), JSON.stringify(next))
+  }
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!preferences.shortcuts || accountOpen) return
+      if (e.altKey && e.code === 'Space') {
+        e.preventDefault()
+        setCaptureOpen(true)
+      }
+      const el = document.activeElement as HTMLElement | null
+      const typing = el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))
+      if (!typing && (e.key === '/' || (e.ctrlKey && e.key.toLowerCase() === 'k'))) {
+        e.preventDefault()
+        searchRef.current?.focus()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [preferences.shortcuts, accountOpen])
+
+  const setSaveState = useCallback((id: number, state?: SaveState) => {
+    saveStatesRef.current = upsert(saveStatesRef.current, id, state)
+    setSaveStates(saveStatesRef.current)
+  }, [])
+
+  const send = useCallback(
+    function sendPatch(id: number, patch: NotePatch, keepalive = false): void {
+      if (deletedIds.current.has(id)) return
+      writeVersion.current += 1
+      clearTimeout(timers.current.get(id))
+      timers.current.delete(id)
+      clearTimeout(savedTimers.current.get(id))
+      queued.current.set(id, { ...queued.current.get(id), ...patch })
+      const active = inFlight.current.get(id)
+      if (active) {
+        active.keepalive ||= keepalive
+        if (mounted.current) setSaveState(id, 'dirty')
+        return
+      }
+      const body = queued.current.get(id)!
+      queued.current.delete(id)
+      const request = { keepalive }
+      const session = sessionVersion.current
+      inFlight.current.set(id, request)
+      if (mounted.current) setSaveState(id, 'saving')
+      api
+        .update(id, body, keepalive)
+        .then((updated) => {
+          if (inFlight.current.get(id) !== request) return
+          inFlight.current.delete(id)
+          if (session !== sessionVersion.current || deletedIds.current.has(id)) return
+          if (queued.current.has(id)) {
+            if (!timers.current.has(id)) sendPatch(id, {}, request.keepalive)
+            else if (mounted.current) setSaveState(id, 'dirty')
+            return
+          }
+          if (!mounted.current) return
+          setNotes((ns) => ns.map((n) => (n.id === id ? { ...n, updated_at: updated.updated_at } : n)))
+          setSaveState(id, 'saved')
+          const timer = setTimeout(() => {
+            savedTimers.current.delete(id)
+            if (saveStatesRef.current[id] === 'saved') setSaveState(id)
+          }, 1500)
+          savedTimers.current.set(id, timer)
+        })
+        .catch(() => {
+          if (inFlight.current.get(id) !== request) return
+          inFlight.current.delete(id)
+          if (session !== sessionVersion.current || deletedIds.current.has(id)) return
+          queued.current.set(id, { ...body, ...queued.current.get(id) })
+          if (mounted.current) setSaveState(id, 'error')
+        })
+    },
+    [setSaveState],
+  )
+
+  const queue = useCallback(
+    (id: number, patch: NotePatch) => {
+      writeVersion.current += 1
+      clearTimeout(timers.current.get(id))
+      queued.current.set(id, { ...queued.current.get(id), ...patch })
+      timers.current.set(
+        id,
+        setTimeout(() => {
+          timers.current.delete(id)
+          send(id, {})
+        }, SAVE_DELAY),
+      )
+      setSaveState(id, 'dirty')
+    },
+    [send, setSaveState],
+  )
+
+  const flush = useCallback(() => {
+    timers.current.forEach(clearTimeout)
+    timers.current.clear()
+    for (const [id, patch] of [...queued.current]) send(id, patch, true)
+    pendingDeletes.current.forEach((_, id) => commitDelete(id, true))
+  }, [send])
+
+  const sync = useCallback(async () => {
+    for (const [id, patch] of [...queued.current]) {
+      if (saveStatesRef.current[id] === 'error') send(id, patch)
+    }
+    const canSync = () => !document.activeElement?.closest('.editor') &&
+      !queued.current.size && !inFlight.current.size && !pendingDeletes.current.size &&
+      !Object.values(saveStatesRef.current).some((s) => s === 'dirty' || s === 'saving' || s === 'error')
+    if (!canSync()) return
+    const version = writeVersion.current
+    const session = sessionVersion.current
+    const previous = notesRef.current
+    const fresh = await api.list().catch(() => null)
+    if (fresh && canSync() && version === writeVersion.current && session === sessionVersion.current &&
+      previous === notesRef.current && JSON.stringify(fresh) !== JSON.stringify(notesRef.current)) setNotes(fresh)
+  }, [send])
+
+  useEffect(() => {
+    const onVisibility = () => (document.visibilityState === 'visible' ? sync() : flush())
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!queued.current.size && !inFlight.current.size && !pendingDeletes.current.size &&
+        !Object.values(saveStatesRef.current).some((state) => state === 'dirty' || state === 'saving' || state === 'error')) return
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('focus', sync)
+    window.addEventListener('online', sync)
+    window.addEventListener('beforeunload', onBeforeUnload)
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('focus', sync)
+      window.removeEventListener('online', sync)
+      window.removeEventListener('beforeunload', onBeforeUnload)
+      window.removeEventListener('pagehide', flush)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [sync, flush])
+
+  useEffect(() => () => {
+    mounted.current = false
+    flush()
+    savedTimers.current.forEach(clearTimeout)
+    savedTimers.current.clear()
+    clearTimeout(noticeTimer.current)
+  }, [flush])
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
+  const flash = (message: string) => {
+    setNotice(message)
+    clearTimeout(noticeTimer.current)
+    noticeTimer.current = setTimeout(() => setNotice(''), 2000)
+  }
+
+  const create = async (status = columns[0]?.id, content = '') => {
+    try {
+      const note = await api.create({ status, content })
+      setNotes((ns) => {
+        const at = ns.findIndex((n) => !n.is_pinned)
+        const copy = [...ns]
+        copy.splice(at < 0 ? ns.length : at, 0, note)
+        return copy
+      })
+      if (!content) setFocusId(note.id)
+    } catch {
+      flash('新建失败')
+    }
+  }
+
+  const pendingDeletes = useRef(new Map<number, { note: Note; index: number; left: number }>())
+  const [pendingNotes, setPendingNotes] = useState<{ id: number; note: Note; index: number; left: number }[]>([])
+  const [pausedDelete, setPausedDelete] = useState<number | null>(null)
+
+  useEffect(() => {
+    if (!pendingNotes.length) return
+    const id = setInterval(() => {
+      for (const [key, p] of pendingDeletes.current) {
+        if (key === pausedDelete) continue
+        p.left -= 1
+        if (p.left <= 0) commitDelete(key)
+      }
+      setPendingNotes([...pendingDeletes.current.entries()].map(([key, p]) => ({ id: key, ...p })))
+    }, 1000)
+    return () => clearInterval(id)
+  }, [pendingNotes.length, pausedDelete])
+
+  function dropPending(id: number) {
+    pendingDeletes.current.delete(id)
+    if (mounted.current) {
+      setPendingNotes((list) => list.filter((item) => item.id !== id))
+      setPausedDelete((p) => (p === id ? null : p))
+    }
+  }
+
+  function commitDelete(id: number, keepalive = false) {
+    if (!pendingDeletes.current.has(id)) return
+    dropPending(id)
+    api.remove(id, keepalive).catch(() => flash('删除失败'))
+  }
+
+  const undoDelete = (id: number) => {
+    const p = pendingDeletes.current.get(id)
+    if (!p) return
+    dropPending(id)
+    deletedIds.current.delete(id)
+    send(id, notePatch(p.note))
+    setNotes((list) => {
+      const copy = [...list]
+      copy.splice(Math.min(p.index, copy.length), 0, p.note)
+      return copy
+    })
+  }
+
+  const remove = (id: number) => {
+    writeVersion.current += 1
+    clearTimeout(timers.current.get(id))
+    timers.current.delete(id)
+    clearTimeout(savedTimers.current.get(id))
+    savedTimers.current.delete(id)
+    queued.current.delete(id)
+    const ns = notesRef.current
+    const index = ns.findIndex((n) => n.id === id)
+    if (index < 0 || pendingDeletes.current.has(id)) return
+    deletedIds.current.add(id)
+    setSaveState(id)
+    pendingDeletes.current.set(id, { note: ns[index], index, left: 5 })
+    setPendingNotes((list) => [...list, { id, note: ns[index], index, left: 5 }])
+    setNotes((list) => list.filter((n) => n.id !== id))
+  }
+
+  const toggleDone = (id: number) => {
+    const doneCol = columns.find((c) => c.color === 'green') ?? columns.find((c) => /完成|done/i.test(c.name))
+    const n = notesRef.current.find((x) => x.id === id)
+    if (!n || !doneCol) return
+    const to = columnOf(n) === doneCol.id ? (columns.find((c) => c.id !== doneCol.id) ?? doneCol) : doneCol
+    patch(id, { status: to.id })
+  }
+
+  const withUndo = (label: string, ids: number[], mutate: () => void) => {
+    const before = [...notesRef.current]
+    mutate()
+    const undo = () => {
+      setNotes(before.filter((n) => !pendingDeletes.current.has(n.id)))
+      for (const n of before) {
+        if (ids.includes(n.id)) api.update(n.id, pickState(n)).catch(() => {})
+      }
+    }
+    toast(label, undo)
+  }
+
+  const undoLabel = (b: NotePatch) => {
+    if (b.status) return '已移至' + (columns.find((c) => c.id === b.status)?.name ?? '')
+    if (b.in_progress !== undefined) return b.in_progress ? '已标记进行中' : '已取消进行中'
+    if (b.is_pinned !== undefined) return b.is_pinned ? '已置顶' : '已取消置顶'
+    if (b.is_archived !== undefined) return b.is_archived ? '已归档' : '已恢复'
+    if (b.tag !== undefined) return '已更新标签'
+    return ''
+  }
+
+  const patch = (id: number, body: NotePatch) => {
+    let optimistic = body
+    if (body.status && body.status !== notesRef.current.find((n) => n.id === id)?.status) {
+      const completed = columns.find((c) => c.id === body.status)?.color === 'green'
+      optimistic = { ...body, ...(completed ? { in_progress: false, is_pinned: false } : {}) }
+    }
+    const apply = () => {
+      setNotes((ns) => {
+        const index = ns.findIndex((n) => n.id === id)
+        if (index < 0) return ns
+        const next = ns.filter((n) => n.id !== id)
+        const completed = optimistic.status ? columns.find((c) => c.id === optimistic.status)?.color === 'green' : undefined
+        const statusChanged = optimistic.status !== undefined && optimistic.status !== ns[index].status
+        const note = { ...ns[index], ...optimistic, ...(statusChanged && optimistic.completed_at === undefined ? { completed_at: completed ? new Date().toISOString() : null } : {}) }
+        const at = body.is_pinned === undefined && body.status === undefined ? index : note.is_pinned ? 0 : next.findIndex((n) => !n.is_pinned)
+        next.splice(at < 0 ? next.length : at, 0, note)
+        return next
+      })
+      send(id, body)
+    }
+    const label = undoLabel(body)
+    if (label) withUndo(label, [id], apply)
+    else apply()
+  }
+
+  const onContent = (id: number, content: string) => {
+    setNotes((ns) => ns.map((n) => (n.id === id ? { ...n, content } : n)))
+    queue(id, { content })
+  }
+
+  const moveColumn = (dragged: string, target: string, after: boolean) => {
+    if (dragged === target) return
+    setColumns((cs) => {
+      if (!cs.some((c) => c.id === dragged)) return cs
+      const next = cs.filter((c) => c.id !== dragged)
+      const at = next.findIndex((c) => c.id === target)
+      next.splice(at + (after ? 1 : 0), 0, cs.find((c) => c.id === dragged)!)
+      return next
+    })
+  }
+
+  const renameColumn = async (col: Column, patch: Partial<Pick<Column, 'name' | 'color'>>) => {
+    const prev = columns
+    const prevNotes = new Map(notes.filter((n) => n.status === col.id).map((n) => [n.id, n]))
+    setColumns((cs) => cs.map((c) => (c.id === col.id ? { ...c, ...patch } : c)))
+    if (patch.color !== undefined && patch.color !== col.color) {
+      const completedAt = patch.color === 'green' ? new Date().toISOString() : null
+      setNotes((ns) => ns.map((n) => n.status === col.id ? {
+        ...n,
+        completed_at: completedAt,
+        ...(completedAt ? { is_pinned: false, in_progress: false } : {}),
+      } : n))
+    }
+    api.updateColumn(col.id, patch).catch(() => {
+      setColumns(prev)
+      if (patch.color !== undefined && patch.color !== col.color) {
+        setNotes((ns) => ns.map((n) => {
+          const old = prevNotes.get(n.id)
+          return old ? { ...n, completed_at: old.completed_at, is_pinned: old.is_pinned, in_progress: old.in_progress } : n
+        }))
+      }
+      flash('修改失败')
+    })
+  }
+
+  const archiveColumn = (col: Column) => {
+    const ids = notesRef.current.filter((n) => columnOf(n) === col.id).map((n) => n.id)
+    if (!ids.length) return
+    withUndo(`已归档 ${ids.length} 张`, ids, () => {
+      setNotes((ns) => ns.filter((n) => columnOf(n) !== col.id))
+      api.archiveColumn(col.id).catch(() => flash('归档失败'))
+    })
+  }
+
+  const restoreNote = (id: number) => api.update(id, { is_archived: false }).then((n) => setNotes((ns) => [...ns, n]), () => flash('恢复失败'))
+
+  const addColumn = async (name: string) => {
+    setAdding(false)
+    api.addColumn(name).then((col) => setColumns((cs) => [...cs, col]), () => flash('新建列失败'))
+  }
+
+  const removeColumn = async (col: Column) => {
+    const index = columns.findIndex((item) => item.id === col.id)
+    setColumns((cs) => cs.filter((c) => c.id !== col.id))
+    if (tab === col.id) setTab(columns.find((c) => c.id !== col.id)?.id ?? null)
+    api.removeColumn(col.id).catch(() => {
+      setColumns((cs) => {
+        const next = [...cs]
+        next.splice(Math.max(0, Math.min(index, next.length)), 0, col)
+        return next
+      })
+      flash('删除列失败')
+    })
+  }
+
+  const saveTags = (next: Tag[]) => {
+    const prev = savedTags.current
+    setTags(next)
+    for (const t of next) {
+      const old = prev.get(t.id)
+      if (!old) {
+        api.addTag({ name: t.name || '标签', color: t.color }).then((created) => {
+          prev.set(created.id, created)
+          setTags((ts) => ts.map((x) => (x.id === t.id ? created : x)))
+          setNotes((ns) => ns.map((n) => (n.tag === t.id ? { ...n, tag: created.id } : n)))
+        })
+      } else if (old.name !== t.name || old.color !== t.color) {
+        prev.set(t.id, t)
+        if (t.name.trim()) api.updateTag(t.id, { name: t.name.trim(), color: t.color }).catch(() => {})
+      }
+    }
+    for (const id of prev.keys()) {
+      if (!next.some((t) => t.id === id)) {
+        prev.delete(id)
+        api.removeTag(id).catch(() => {})
+      }
+    }
+  }
+
+  const beforeBackup = async () => {
+    const active = document.activeElement
+    if (active instanceof HTMLElement && active.isContentEditable) active.blur()
+
+    // Retry failed note edits with their complete current state before taking a snapshot.
+    for (const [key, state] of Object.entries(saveStatesRef.current)) {
+      if (state !== 'error') continue
+      const id = Number(key)
+      const note = notesRef.current.find((item) => item.id === id)
+      if (!note) {
+        setSaveState(id)
+        continue
+      }
+      send(id, notePatch(note))
+    }
+
+    for (;;) {
+      flush()
+      await api.waitForWrites()
+      // Let upload and mutation callbacks finish queuing any follow-up note saves.
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      if (!queued.current.size && !pendingDeletes.current.size && !api.hasPendingWrites()) break
+    }
+    if (Object.values(saveStatesRef.current).some((state) => state === 'error')) {
+      throw new Error('有便签尚未保存，请检查网络后重试备份操作')
+    }
+  }
+
+  const dataImported = async (message: string) => {
+    sessionVersion.current += 1
+    timers.current.forEach(clearTimeout)
+    timers.current.clear()
+    savedTimers.current.forEach(clearTimeout)
+    savedTimers.current.clear()
+    queued.current.clear()
+    inFlight.current.clear()
+    deletedIds.current.clear()
+    pendingDeletes.current.clear()
+    setPendingNotes([])
+    setPausedDelete(null)
+    saveStatesRef.current = {}
+    setSaveStates({})
+    toast('')
+    try {
+      sessionStorage.setItem(RESTORED_KEY, message)
+    } catch {
+      // Restored data is already saved even if this browser cannot retain the notice.
+    }
+    // Start fresh so old sync results, undo actions and mobile column selections cannot
+    // be applied to the restored dataset.
+    window.location.reload()
+  }
+
+  const logout = async () => {
+    if (loggingOut.current) return
+    loggingOut.current = true
+    try {
+      await beforeBackup()
+    } catch (err) {
+      loggingOut.current = false
+      toast(err instanceof Error ? err.message : '有更改未能保存，请检查网络后重试退出')
+      return
+    }
+    void api.logout().catch(() => {})
+    sessionVersion.current += 1
+    queued.current.clear()
+    inFlight.current.clear()
+    deletedIds.current.clear()
+    saveStatesRef.current = {}
+    setKey(null)
+    setUser(null)
+    setUserOpen(false)
+    setMoreOpen(false)
+    setAccountOpen(false)
+    setNotes([])
+    setColumns([])
+    setTags([])
+    setSaveStates({})
+    setPhase('login')
+    loggingOut.current = false
+  }
+
+  const openAccount = (next: AccountTab) => {
+    setAccountTab(next)
+    setAccountOpen(true)
+    setUserOpen(false)
+  }
+
+  if (location.pathname === '/widget') return getKey() ? <Widget /> : <Login onLogin={() => location.reload()} />
+
+  if (phase === 'login') return <Login onLogin={(u) => (setUser(u), setPhase('checking'))} />
+
+  if (phase === 'checking') return <div className="min-h-screen bg-gray-100" />
+
+  if (phase === 'offline') {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-gray-100 text-gray-500">
+        <p className="text-sm">无法连接服务器</p>
+        <button onClick={() => setPhase('checking')} className="rounded bg-gray-800 px-4 py-2 text-sm text-white hover:bg-gray-700">
+          重试
+        </button>
+      </div>
+    )
+  }
+
+  const columnOf = (n: Note, cols = columns) => (cols.some((c) => c.id === n.status) ? n.status : cols[0]?.id)
+
+  const idsIn = (ns: Note[], c: string) => ns.filter((n) => columnOf(n) === c).map((n) => n.id)
+
+  const dropIn = (column: Column) => (e: DragEvent<HTMLElement>) => {
+    if (e.dataTransfer.getData(COLUMN_MIME) || !dragNote) return
+    const id = dragNote.id
+    const ns = notesRef.current
+    const dragged = ns.find((n) => n.id === id)
+    if (!dragged) return endDragNote()
+    const from = columnOf(dragged)
+    const to = columnOf({ status: column.id } as Note)
+    if (!dropTarget || dropTarget.col !== to) return
+    const src = idsIn(ns, from).filter((x) => x !== id)
+    const dst = (from === to ? src : idsIn(ns, to)).filter((x) => x !== id)
+    dst.splice(dropTarget.target === undefined ? dst.length : dst.indexOf(dropTarget.target) + (dropTarget.before ? 0 : 1), 0, id)
+    const seqs: Record<string, number[]> = from === to ? { [to]: dst } : { [from]: src, [to]: dst }
+    const byId = new Map(ns.map((n) => [n.id, n]))
+    const done = new Set<string>()
+    const place = (x: number) => {
+      const note = byId.get(x)!
+      if (x !== id || from === to) return note
+      const completed = columns.find((c) => c.id === to)?.color === 'green'
+      return {
+        ...note,
+        status: to,
+        completed_at: completed ? new Date().toISOString() : null,
+        is_pinned: completed ? false : note.is_pinned,
+        in_progress: completed ? false : note.in_progress,
+      }
+    }
+    const moved = ns.flatMap((n) => {
+      const col = columnOf(n)!
+      if (!seqs[col]) return [n]
+      if (done.has(col)) return []
+      done.add(col)
+      return seqs[col].map(place)
+    })
+    for (const col of Object.keys(seqs)) {
+      if (!done.has(col)) moved.push(...seqs[col].map(place))
+    }
+    const before = snapshotCards()
+    const drop = ghostState.active ? { id, x: ghostState.x, y: ghostState.y, tilt: ghostState.tilt } : null
+    ghostState.active = false
+    flushSync(() => setNotes(moved))
+    flipCards(before, drop)
+    if (from !== to) {
+      api.update(id, { status: to }).catch(() => flash('移动失败'))
+      api.reorderNotes(src).catch(() => {})
+    }
+    api.reorderNotes(dst).catch(() => flash('排序失败'))
+  }
+
+  const setTarget = (col: string, target?: number, before = true) => {
+    if (!dropTarget || dropTarget.col !== col || dropTarget.target !== target || dropTarget.before !== before) {
+      setDropTarget({ col, target, before })
+    }
+  }
+
+  const card = (colId: string) => (note: Note) => (
+    <div
+      key={note.id}
+      data-note-id={note.id}
+      className={`relative ${dragNote && dropTarget?.col === colId && dropTarget.target === note.id ? (dropTarget.before ? 'drop-before' : 'drop-after') : ''}`}
+      onDragOver={(e) => {
+        if (!dragNote || dragNote.id === note.id || note.is_pinned) return
+        e.preventDefault()
+        e.stopPropagation()
+        const rect = e.currentTarget.getBoundingClientRect()
+        setTarget(colId, note.id, e.clientY < rect.top + rect.height / 2)
+      }}
+    >
+      <NoteCard
+        note={note}
+        columns={columns}
+        tags={tags}
+        saveState={saveStates[note.id]}
+        autoFocus={focusId === note.id}
+        boardDrag={canDrag}
+        muted={columns.find((c) => c.id === colId)?.color === 'green'}
+        done={columns.find((c) => c.id === colId)?.color === 'green'}
+        onToggleDone={toggleDone}
+        onDelete={remove}
+        onManageTags={() => setTagsOpen(true)}
+        onPatch={patch}
+        onContent={onContent}
+        onDragNote={(id) => {
+          const n = notesRef.current.find((x) => x.id === id)
+          if (n) setDragNote({ id: n.id, from: columnOf(n) })
+          else endDragNote()
+        }}
+      />
+    </div>
+  )
+
+  const q = query.trim().toLowerCase()
+  const matchCount = q ? notes.filter((n) => n.content.toLowerCase().includes(q)).length : 0
+  const byColumn = (id: string) => notes.filter((n) => columnOf(n) === id && (!q || n.content.toLowerCase().includes(q)))
+
+  const renderColumns = (list: Column[]) =>
+    list.map((col) => (
+      <BoardColumn
+          key={col.id}
+          column={col}
+          count={byColumn(col.id).length}
+          placeholder={byColumn(col.id).length === 0 && pendingIn(col.id).length === 0}
+          removable={columns.length > 1 && notes.every((n) => columnOf(n) !== col.id)}
+          draggable={canDrag}
+          dragging={dragCol === col.id}
+          onHoverColumn={(after) => dragCol && moveColumn(dragCol, col.id, after)}
+          onHoverGap={() => dragNote && setTarget(col.id)}
+          onDragColumn={(id) => {
+            setDragCol(id)
+            if (id === null) api.reorderColumns(columns.map((c) => c.id)).catch(() => flash('调整失败'))
+          }}
+          onDrop={dropIn(col)}
+          onRename={(name) => renameColumn(col, { name })}
+          onColor={(color) => renameColumn(col, { color })}
+          onRemove={() => removeColumn(col)}
+          onArchive={() => archiveColumn(col)}
+          done={col.color === 'green'}
+          hideHeader={mobile}
+          onAdd={(text) => create(col.id, text)}
+        >
+          {cardsIn(col.id)}
+        </BoardColumn>
+    ))
+
+  const pendingIn = (colId: string) =>
+    pendingNotes.filter((p) => columnOf(p.note) === colId)
+
+  const cardsIn = (colId: string) => {
+    const notes = byColumn(colId)
+    const renderNote = card(colId)
+    const column = columns.find((c) => c.id === colId)
+    const completed = column?.color === 'green'
+    const dayAccent = COLORS[column?.color ?? 'yellow'].hex
+    const currentDay = new Date(today)
+    const groups = groupNotesByDay(notes, completed, currentDay)
+    const history = completed ? groups.filter((group) => group.date < currentDay) : []
+    const current = groups.filter((group) => !completed || group.date >= currentDay)
+    const isOpen = (key: string) => q ? !searchClosedDays.has(key) : expandedDays.has(key)
+    const setDays = q ? setSearchClosedDays : setExpandedDays
+    const items = [
+      ...current.map((group) => (
+        <section key={group.key} className={`day-section ${group.key === today ? 'day-today' : ''}`} style={{ ['--day-accent' as string]: dayAccent }}>
+          <h2 className="day-section-heading">
+            <span className="day-section-date">{formatStackDay(group.date, currentDay)}</span>
+            <span className="day-section-count">{group.notes.length}项{completed ? '已完成' : '待办'}</span>
+          </h2>
+          <div className="day-task-list">{group.notes.map(renderNote)}</div>
+        </section>
+      )),
+      ...(history.length ? [
+        <div key="history" className="history-days">
+          {history.map((group) => {
+            const key = `${colId}:${group.key}`
+            return (
+              <HistoryGroup
+                key={key}
+                label={formatStackDay(group.date, currentDay)}
+                date={group.date}
+                notes={group.notes}
+                open={isOpen(key)}
+                onToggle={() => setDays((days) => {
+                  const next = new Set(days)
+                  if (!next.delete(key)) next.add(key)
+                  return next
+                })}
+                renderNote={renderNote}
+              />
+            )
+          })}
+        </div>,
+      ] : []),
+    ]
+    pendingIn(colId)
+      .sort((a, b) => b.index - a.index)
+      .forEach((p) =>
+        items.splice(
+          Math.min(p.index, items.length),
+          0,
+          <div
+            key={`deleted-${p.note.id}`}
+            className="relative flex items-center justify-between overflow-hidden rounded-lg border border-zinc-200 bg-white px-3 py-2 text-[11px] text-zinc-600 shadow-sm dark:border-zinc-700/80 dark:bg-zinc-800/95 dark:text-zinc-200"
+            style={{ animationPlayState: pausedDelete === p.note.id ? 'paused' : 'running' }}
+            onMouseEnter={() => setPausedDelete(p.note.id)}
+            onMouseLeave={() => setPausedDelete(null)}
+          >
+            <span>已删除便签</span>
+            <button className="font-medium text-orange-600 hover:text-orange-500 dark:text-amber-400 dark:hover:text-amber-300" onClick={() => undoDelete(p.note.id)}>
+              撤回 <span className="opacity-60">{Math.max(0, Math.ceil(p.left))}s</span>
+            </button>
+            <div
+              className="undo-bar absolute bottom-0 left-0 h-[2px] w-full bg-orange-400 shadow-[0_0_8px_rgba(251,191,36,0.5)] dark:bg-amber-400"
+              style={{ animationPlayState: pausedDelete === p.note.id ? 'paused' : 'running' }}
+            />
+          </div>,
+        ),
+      )
+    return items
+  }
+
+  return (
+    <div className="notes-board flex min-h-screen w-full flex-col overflow-x-hidden bg-gray-100 md:h-screen md:overflow-hidden">
+      <header className="relative flex shrink-0 items-center gap-2 px-4 py-3 pt-[max(env(safe-area-inset-top),0.75rem)] md:justify-between md:gap-4 md:px-5">
+        <h1 className="flex items-center gap-2 text-xs font-medium tracking-normal text-gray-400 max-md:hidden">
+          <svg viewBox="0 0 20 20" className="h-4 w-4" aria-hidden="true">
+            <path d="M4 2.5h12a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 16V4A1.5 1.5 0 0 1 4 2.5Z" fill="#FBBF24" />
+            <path d="M6 6h8M6 9h8M6 12h5" stroke="#92400E" strokeLinecap="round" strokeWidth="1.2" />
+          </svg>
+          便利贴
+        </h1>
+
+        <div
+          ref={mobileSearchRef}
+          className={`flex h-9 flex-1 items-center gap-2 rounded-full px-3 text-gray-400 ring-1 transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] md:hidden ${
+            mobileSearch ? 'bg-zinc-900 text-gray-300 shadow-2xl ring-white/15' : 'bg-zinc-900/60 ring-white/10'
+          }`}
+        >
+          <Search size={14} className="shrink-0" />
+          <input
+            value={query}
+            placeholder="搜索…"
+            className="w-full min-w-0 bg-transparent text-base text-gray-100 outline-none placeholder:text-gray-500"
+            onChange={(e) => setQuery(e.target.value)}
+            onFocus={() => setMobileSearch(true)}
+            onKeyDown={(e) => e.key === 'Escape' && (setQuery(''), setMobileSearch(false), e.currentTarget.blur())}
+          />
+          {query && (
+            <>
+              <span className="shrink-0 text-xs tabular-nums text-gray-400">{matchCount} 条</span>
+              <button className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full hover:bg-white/10 hover:text-white" onClick={() => setQuery('')}>
+                <X size={13} />
+              </button>
+            </>
+          )}
+          {mobileSearch && (
+            <button className="shrink-0 text-sm text-amber-400" onClick={() => (setQuery(''), setMobileSearch(false), mobileSearchRef.current?.querySelector('input')?.blur())}>
+              取消
+            </button>
+          )}
+        </div>
+
+        <label
+          className={`absolute left-1/2 hidden -translate-x-1/2 items-center gap-2 rounded-full px-3 py-1.5 text-sm text-gray-400 ring-1 transition-all duration-300 ease-[cubic-bezier(0.34,1.3,0.64,1)] md:flex ${
+            searchFocus || query ? 'w-[420px] bg-zinc-900 text-gray-300 shadow-2xl ring-white/15' : 'w-56 bg-zinc-900/60 shadow-sm ring-white/10'
+          }`}
+        >
+          <Search size={14} className="shrink-0" />
+          <input
+            ref={searchRef}
+            value={query}
+            placeholder={searchFocus ? '搜索便签内容…' : '搜索… （/ 或 Ctrl+K）'}
+            className="w-full min-w-0 bg-transparent text-sm text-gray-100 outline-none placeholder:text-gray-500"
+            onChange={(e) => setQuery(e.target.value)}
+            onFocus={() => setSearchFocus(true)}
+            onBlur={() => setSearchFocus(false)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setQuery('')
+                e.currentTarget.blur()
+              }
+            }}
+          />
+          {query ? (
+            <span className="flex shrink-0 items-center gap-1.5 text-xs">
+              <span className="tabular-nums text-gray-400">{matchCount} 条</span>
+              <button type="button" className="rounded-full p-0.5 hover:bg-white/10 hover:text-white" onClick={() => (setQuery(''), searchRef.current?.focus())}>
+                <X size={12} />
+              </button>
+            </span>
+          ) : (
+            searchFocus && <kbd className="shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-gray-500">Esc</kbd>
+          )}
+        </label>
+
+        <div
+          className={`flex items-center gap-2 transition-[max-width,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] md:gap-3 ${
+            mobileSearch ? 'pointer-events-none opacity-0 md:pointer-events-auto md:opacity-100' : ''
+          }`}
+          style={{ maxWidth: mobileSearch ? 0 : undefined }}
+        >
+          {notice && <span className="text-xs text-red-500 max-md:hidden">{notice}</span>}
+          {(moreOpen || userOpen) && !canHover && <div className="fixed inset-0 z-40" onClick={() => (setMoreOpen(false), setUserOpen(false))} />}
+          <div className="relative" onMouseLeave={canHover ? () => setMoreOpen(false) : undefined}>
+            <button onClick={(e) => (e.stopPropagation(), setMoreOpen((v) => !v))} title="更多" className="flex h-9 w-9 items-center justify-center rounded-full text-gray-400 hover:bg-black/5 hover:text-gray-700">
+              <MoreHorizontal size={16} />
+            </button>
+            {moreOpen && (
+              <div className="absolute right-0 top-full z-50 flex w-36 flex-col gap-0.5 rounded-xl bg-white p-1.5 text-xs text-gray-700 shadow-lg ring-1 ring-black/5">
+                {(
+                  [
+                    ['新建列', () => setAdding(true)],
+                    ['管理标签', () => setTagsOpen(true)],
+                    ['归档记录', () => setArchiveOpen(true)],
+                  ] as [string, () => void][]
+                ).map(([label, fn]) => (
+                  <button key={label} className="rounded px-2.5 py-2 text-left hover:bg-gray-100" onClick={() => (setMoreOpen(false), fn())}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <button
+            onClick={() => setCaptureOpen(true)}
+            title="新建便签（Alt + Space）"
+            className="flex h-9 items-center gap-1 rounded-full bg-amber-400 px-3 text-xs text-amber-900 shadow hover:bg-amber-300 md:py-1.5"
+          >
+            <Plus size={16} />
+            <span className="max-sm:hidden">新建便签</span>
+            <kbd className="ml-1 hidden rounded bg-black/10 px-1 font-sans text-[10px] text-amber-900/60 max-lg:hidden">Alt+Space</kbd>
+          </button>
+          <div className="relative" onMouseLeave={canHover ? () => setUserOpen(false) : undefined}>
+            <button onClick={(e) => (e.stopPropagation(), setUserOpen((v) => !v))} className="flex h-9 items-center gap-1 rounded-full bg-black/10 px-2 text-xs text-gray-600 hover:bg-black/15">
+              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-amber-400 text-[10px] font-bold text-amber-900">
+                {(user?.username ?? '?').slice(0, 1).toUpperCase()}
+              </span>
+              <span className="max-sm:hidden">{user?.username}</span>
+              <ChevronDown size={12} className="max-sm:hidden" />
+            </button>
+            {userOpen && (
+              <div className="absolute right-0 top-full z-50 flex w-44 flex-col gap-0.5 rounded-xl bg-white p-1.5 text-xs text-gray-700 shadow-lg ring-1 ring-black/5">
+                <button className="rounded px-2.5 py-2 text-left hover:bg-gray-100" onClick={() => openAccount('account')}>
+                  账号设置
+                </button>
+                <button className="rounded px-2.5 py-2 text-left hover:bg-gray-100" onClick={() => openAccount('api')}>
+                  API 管理
+                </button>
+                {user?.role === 'admin' && <button className="rounded px-2.5 py-2 text-left hover:bg-gray-100" onClick={() => openAccount('users')}>
+                  用户管理
+                </button>}
+                <div className="my-1 border-t border-gray-100" />
+                <button className="rounded px-2.5 py-2 text-left text-red-500 hover:bg-red-50" onClick={logout}>
+                  退出登录
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main className={`min-h-0 flex-1 px-4 pb-4 ${mobile ? '' : 'overflow-x-auto overflow-y-hidden'}`}>
+        <div className={`mx-auto h-full w-full max-w-[1600px] ${mobile ? 'min-w-0' : ''}`}>
+        {columns.length === 0 ? (
+          <div className="flex flex-col items-center gap-5 pt-[18vh] text-gray-400">
+            <div className="note h-20 w-20 rotate-3 rounded-[3px] bg-[#FEF3C7] shadow-md" />
+            <p className="text-sm">还没有便签</p>
+          </div>
+        ) : mobile ? (
+          <div className="flex flex-col gap-3">
+            <div className="flex w-full gap-1 rounded-xl bg-white/60 p-1">
+              {columns.map((c) => (
+                <button
+                  key={c.id}
+                  className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs ${
+                    (tab ?? columns[0].id) === c.id ? 'bg-gray-800 text-white' : 'text-gray-500'
+                  }`}
+                  onClick={() => setTab(c.id)}
+                >
+                  <span className="h-2 w-2 rounded-full" style={{ backgroundColor: COLORS[c.color].hex }} />
+                  {c.name}
+                  <span className="opacity-50">{byColumn(c.id).length}</span>
+                </button>
+              ))}
+            </div>
+            {renderColumns(columns.filter((c) => c.id === (tab ?? columns[0].id)))}
+          </div>
+        ) : (
+          <div className="flex h-full items-start gap-5">
+            {renderColumns(columns)}
+              {adding && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  const name = new FormData(e.currentTarget).get('name')?.toString().trim()
+                  if (name) void addColumn(name)
+                }}
+                className="flex h-full min-w-[220px] flex-1 flex-col gap-2 rounded-xl bg-white/40 p-3"
+              >
+                <input
+                  autoFocus
+                  name="name"
+                  maxLength={20}
+                  placeholder="列名称"
+                  className="rounded-lg border-0 bg-white px-3 py-2 text-sm text-gray-700 shadow-sm outline-none ring-1 ring-gray-200 focus:ring-amber-400"
+                  onKeyDown={(e) => e.key === 'Escape' && setAdding(false)}
+                />
+                <div className="flex gap-2">
+                  <button type="submit" className="confirm-btn bg-amber-400 text-amber-900 hover:bg-amber-300">
+                    确定
+                  </button>
+                  <button type="button" className="confirm-btn bg-black/5 text-gray-500 hover:bg-black/10" onClick={() => setAdding(false)}>
+                    取消
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
+        </div>
+      </main>
+
+      <button
+        onClick={() => create(mobile ? (tab ?? columns[0]?.id) : undefined)}
+        aria-label="新建便签"
+        className="fixed bottom-[calc(env(safe-area-inset-bottom)+1.25rem)] right-5 z-10 flex h-14 w-14 items-center justify-center rounded-full bg-amber-400 text-amber-900 shadow-lg shadow-amber-500/30 transition hover:bg-amber-300 active:scale-95 md:hidden"
+      >
+        <Plus size={26} />
+      </button>
+
+      {archiveOpen && <ArchiveModal columns={columns} onClose={() => setArchiveOpen(false)} onRestore={restoreNote} />}
+      {accountOpen && user && (
+        <AccountModal key={accountTab} user={user} columns={columns} initialTab={accountTab} preferences={preferences} onPreferencesChange={updatePreferences} beforeBackup={beforeBackup} onDataImported={dataImported} onClose={() => setAccountOpen(false)} />
+      )}
+
+      {toastState && <ToastBar key={toastState.key} msg={toastState.msg} undo={toastState.undo} onDone={() => setToastState(null)} />}
+      {tagsOpen && <TagsModal tags={tags} onChange={saveTags} onClose={() => setTagsOpen(false)} />}
+      {captureOpen && (
+        <QuickCapture columns={columns} onClose={() => setCaptureOpen(false)} onSubmit={(text, status) => create(status, text)} />
+      )}
+    </div>
+  )
+}

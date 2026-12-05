@@ -1,0 +1,15 @@
+services:
+  notes:
+    build: .
+    image: sticky-notes
+    container_name: sticky-notes
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-3000}:3000"
+    environment:
+      ALLOW_REGISTER: "${ALLOW_REGISTER:-false}"
+    volumes:
+      - notes-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  notes-data:
