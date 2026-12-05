@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict')
 const { spawn } = require('node:child_process')
 const { once } = require('node:events')
-const { mkdtemp, readdir, rm } = require('node:fs/promises')
+const { mkdtemp, readdir, rm, writeFile } = require('node:fs/promises')
 const { createServer } = require('node:net')
 const { tmpdir } = require('node:os')
 const { dirname, join, resolve } = require('node:path')
@@ -253,4 +253,39 @@ test('account backups restore notes, columns, tags, and images without touching 
   const normalizedBackup = await request(secondToken, 'GET', '/api/data/export')
   assert.equal(normalizedBackup.notes[0].status, normalizedBackup.columns[0].id)
   assert.equal((await importBackup(secondToken, normalizedBackup)).status, 200)
+
+  await t.test('legacy uploads belong to the original administrator and migrate on import', async () => {
+    const legacyUrl = '/uploads/legacy-admin-only.png'
+    await writeFile(join(temporaryDir, 'uploads', 'legacy-admin-only.png'), image)
+    await request(firstToken, 'POST', '/api/notes', {
+      content: `legacy administrator image ![img](${legacyUrl})`,
+      status: 'todo',
+    })
+    await assertImage(firstToken, legacyUrl)
+    const administratorBackup = await request(firstToken, 'GET', '/api/data/export')
+    assert.equal(administratorBackup.images.find((item) => item.source === legacyUrl).data, image.toString('base64'))
+
+    await request(secondToken, 'POST', '/api/notes', {
+      content: `forged legacy reference ![img](${legacyUrl})`,
+      status: 'todo',
+    })
+    const forbiddenLegacyImage = await fetch(`${base}${legacyUrl}`, { headers: { Authorization: `Bearer ${secondToken}` } })
+    assert.equal(forbiddenLegacyImage.status, 404)
+    const forbiddenLegacyExport = await fetch(`${base}/api/data/export`, { headers: { Authorization: `Bearer ${secondToken}` } })
+    assert.equal(forbiddenLegacyExport.status, 409)
+    assert.deepEqual(Object.keys(await forbiddenLegacyExport.json()), ['error'])
+
+    const importedLegacy = await importBackup(secondToken, administratorBackup)
+    assert.equal(importedLegacy.status, 200)
+    const importedNotes = await request(secondToken, 'GET', '/api/notes')
+    const importedLegacyContent = importedNotes.find((note) => note.content.startsWith('legacy administrator image')).content
+    const importedLegacyUrl = importedLegacyContent.match(/\]\((\/api\/uploads\/[^)]+)\)/)[1]
+    assert.ok(importedLegacyUrl.startsWith(`/api/uploads/${secondUser.id}/`))
+    assert.equal(importedLegacyContent.includes(legacyUrl), false)
+    await assertImage(secondToken, importedLegacyUrl)
+    const importedLegacyBackup = await request(secondToken, 'GET', '/api/data/export')
+    assert.equal(importedLegacyBackup.images.some((item) => item.source === importedLegacyUrl), true)
+    assert.equal(importedLegacyBackup.images.some((item) => item.source === legacyUrl), false)
+    await assertImage(firstToken, legacyUrl)
+  })
 })

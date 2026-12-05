@@ -332,6 +332,7 @@ export const userCount = () => (db.prepare('SELECT COUNT(*) AS n FROM users').ge
 export const findUser = (username: string) => db.prepare('SELECT * FROM users WHERE username = ?').get(username) as User | undefined
 export const findUserByToken = (token: string) => db.prepare('SELECT * FROM users WHERE api_token = ?').get(token) as User | undefined
 export const getUser = (id: number) => db.prepare('SELECT * FROM users WHERE id = ?').get(id) as User | undefined
+export const ownsLegacyUploads = (uid: number) => getUser(uid)?.role === 'admin'
 export const listUsers = () => db.prepare('SELECT id, username, role, created_at FROM users ORDER BY id').all() as Omit<User, 'password_hash' | 'api_token'>[]
 export const deleteUser = (id: number) => db.transaction(() => {
   db.prepare('DELETE FROM notes WHERE user_id = ?').run(id)

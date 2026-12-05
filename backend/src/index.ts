@@ -21,6 +21,7 @@ import {
   hasUploadReference,
   listNotes,
   listUsers,
+  ownsLegacyUploads,
   ownsNotes,
   readMeta,
   removeColumn,
@@ -143,7 +144,7 @@ app.get('/api/config', (_req, res) => res.json({ allowRegister: registerEnabled(
 
 app.get('/uploads/:name', requireUser, (req, res, next) => {
   const name = String(req.params.name)
-  if (!validImageName(name) || !hasUploadReference(req.user.id, name)) return res.status(404).end()
+  if (!validImageName(name) || !ownsLegacyUploads(req.user.id) || !hasUploadReference(req.user.id, name)) return res.status(404).end()
   const file = path.join(UPLOAD_DIR, name)
   if (!fs.existsSync(file)) return res.status(404).end()
   res.sendFile(file, (err) => err && next(err))

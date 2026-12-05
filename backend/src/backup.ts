@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { COLORS, exportUserData, restoreUserData, type BackupNote, type Color, type Column, type Tag } from './db'
+import { COLORS, exportUserData, ownsLegacyUploads, restoreUserData, type BackupNote, type Color, type Column, type Tag } from './db'
 
 const FORMAT = 'sticky-notes-backup'
 const VERSION = 1
@@ -68,6 +68,7 @@ export const createUserBackup = (uid: number, uploadDir: string): UserBackup => 
       if (images.has(source)) continue
       const referencedUid = match.uid ? Number(match.uid) : uid
       if (referencedUid !== uid) throw new BackupError('有便签引用了其他账号的图片，无法完整导出')
+      if (!match.uid && !ownsLegacyUploads(uid)) throw new BackupError('有便签引用了无权访问的历史图片，无法完整导出')
       const filename = match.filename
       const file = path.join(uploadDir, match.uid ? String(uid) : '', filename)
       if (!fs.existsSync(file)) throw new BackupError(`找不到便签图片：${filename}`)
