@@ -37,7 +37,35 @@ docker compose logs --tail=100 notes
 
 默认只监听 VPS 的 `127.0.0.1:3000`。可先在本机建立 SSH 隧道 `ssh -L 3000:127.0.0.1:3000 用户名@VPS地址`，再打开 http://localhost:3000 创建首个管理员账号。首个账号会接管历史数据，请使用自己的强密码。
 
-公开访问请配置 HTTPS 反向代理到 `127.0.0.1:3000`，传递 `Host`、`X-Forwarded-For`、`X-Forwarded-Proto`。若使用 Nginx，将 `client_max_body_size` 设置为 `100m`，以支持备份导入；登录和注册路径建议配置请求限流。PWA 安装需要 HTTPS。若明确需要直接通过 VPS IP 和端口访问，将 `.env` 的 `BIND_ADDRESS` 改为 `0.0.0.0` 并开放对应端口，但公网登录请使用 HTTPS。
+### Nginx + HTTPS
+
+仓库提供了 Nginx 配置模板：`deploy/nginx-http.conf` 用于首次签发证书，`deploy/nginx-https.conf` 用于正式 HTTPS 反向代理。以下步骤适用于使用 Debian 或 Ubuntu 的 VPS；先将域名的 DNS A 记录指向 VPS，并在防火墙开放 TCP 80、443。
+
+先安装 Nginx 和 Certbot，创建 ACME 验证目录，并启用 HTTP 验证配置。将示例域名替换成你自己的域名：
+
+```bash
+sudo apt update
+sudo apt install -y nginx certbot
+sudo install -d -m 755 /var/www/certbot
+sudo cp deploy/nginx-http.conf /etc/nginx/sites-available/stacknote
+sudo nano /etc/nginx/sites-available/stacknote
+sudo ln -s /etc/nginx/sites-available/stacknote /etc/nginx/sites-enabled/stacknote
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+确认域名解析已生效且 VPS 的 80 端口可从公网访问后，申请证书，再启用正式 HTTPS 配置。复制配置后，将模板中的 `notes.example.com` 替换为你的域名：
+
+```bash
+sudo certbot certonly --webroot -w /var/www/certbot -d 你的域名
+sudo cp deploy/nginx-https.conf /etc/nginx/sites-available/stacknote
+sudo nano /etc/nginx/sites-available/stacknote
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot renew --dry-run
+```
+
+HTTPS 模板会将 HTTP 请求重定向到 HTTPS，并将请求代理到仅监听 VPS 本机的 `127.0.0.1:3000`；包含所需的 `client_max_body_size 100m`、转发头及较长超时，以支持大文件备份。首次创建账号时，可使用 SSH 隧道 `ssh -L 3000:127.0.0.1:3000 用户名@VPS地址`，再通过 `http://localhost:3000` 创建管理员。公开登录请只使用 HTTPS。登录和注册路径建议在 Nginx 上另配请求限流。
+
+PWA 安装需要 HTTPS。若明确需要直接通过 VPS IP 和端口访问，将 `.env` 的 `BIND_ADDRESS` 改为 `0.0.0.0` 并开放对应端口，但公网登录请使用 HTTPS。
 
 Compose 默认 `ALLOW_REGISTER=false`：仍允许创建首个管理员，此后默认关闭公开注册。管理员可在「用户管理」里创建账号或调整注册开关，界面保存的注册设置优先于环境变量。每个账号拥有独立看板。`ACCESS_KEY` 已废弃；外部脚本使用账号设置中的 API Token。
 
