@@ -39,6 +39,8 @@ test('account backups restore notes, columns, tags, and images without touching 
     windowsHide: true,
     env: {
       ...process.env,
+      INITIAL_ADMIN_USERNAME: '',
+      INITIAL_ADMIN_PASSWORD: '',
       PORT: String(port),
       DB_PATH: join(temporaryDir, 'notes.db'),
       STATIC_DIR: join(temporaryDir, 'static'),

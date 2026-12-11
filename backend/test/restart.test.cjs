@@ -22,7 +22,7 @@ const temporaryDatabase = async (t) => {
       windowsHide: true,
       timeout: 10000,
       encoding: 'utf8',
-      env: { ...process.env, DB_PATH: databasePath },
+      env: { ...process.env, INITIAL_ADMIN_USERNAME: '', INITIAL_ADMIN_PASSWORD: '', DB_PATH: databasePath },
     })
     if (result.error) throw result.error
     assert.equal(result.status, 0, result.stderr)

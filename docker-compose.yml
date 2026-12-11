@@ -7,6 +7,8 @@ services:
       - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-3000}:3000"
     environment:
       ALLOW_REGISTER: "${ALLOW_REGISTER:-false}"
+      INITIAL_ADMIN_USERNAME: "${INITIAL_ADMIN_USERNAME:-admin}"
+      INITIAL_ADMIN_PASSWORD: "${INITIAL_ADMIN_PASSWORD:-}"
     volumes:
       - notes-data:/app/data
     restart: unless-stopped

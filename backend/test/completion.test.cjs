@@ -57,6 +57,8 @@ test('completion timestamps survive archival and undo', { timeout: 30000 }, asyn
     windowsHide: true,
     env: {
       ...process.env,
+      INITIAL_ADMIN_USERNAME: '',
+      INITIAL_ADMIN_PASSWORD: '',
       PORT: String(port),
       DB_PATH: join(temporaryDir, 'notes.db'),
       STATIC_DIR: join(temporaryDir, 'static'),

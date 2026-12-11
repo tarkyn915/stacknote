@@ -99,6 +99,15 @@ const requireUser = (req: Request, res: Response, next: NextFunction) => {
 const validCredentials = (username: unknown, password: unknown) =>
   typeof username === 'string' && /^[a-zA-Z0-9_\-\u4e00-\u9fa5]{2,24}$/.test(username) && typeof password === 'string' && password.length >= 6 && password.length <= 128
 
+if (userCount() === 0 && process.env.INITIAL_ADMIN_PASSWORD) {
+  const username = process.env.INITIAL_ADMIN_USERNAME || 'admin'
+  const password = process.env.INITIAL_ADMIN_PASSWORD
+  if (!validCredentials(username, password)) {
+    throw new Error('初始管理员配置无效：INITIAL_ADMIN_USERNAME 需为 2-24 位字母、数字、下划线、连字符或中文，INITIAL_ADMIN_PASSWORD 需为 6-128 位')
+  }
+  createUser(username, hashPassword(password))
+}
+
 const userId = (value: string) => {
   const id = Number(value)
   return Number.isSafeInteger(id) && id > 0 ? id : null

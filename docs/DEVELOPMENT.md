@@ -7,7 +7,7 @@
 - `backend/`：Node.js 24、TypeScript、Express 5、better-sqlite3；负责登录、API、图片和 JSON 备份。
 - `frontend/`：React、TypeScript、Vite、Tailwind CSS、PWA；生产静态文件由后端 Express 托管。
 - `Dockerfile`：前后端多阶段构建，运行镜像只带后端生产依赖和前端产物。
-- `docker-compose.yml`：映射端口、配置注册选项，并把 SQLite 数据和图片挂载到 `notes-data` 卷。
+- `docker-compose.yml`：映射端口、传入初始管理员与注册选项，并把 SQLite 数据和图片挂载到 `notes-data` 卷。
 - `deploy/`：首次申请证书和正式 HTTPS 代理的 Nginx 配置。
 
 ## 本地开发
@@ -52,8 +52,12 @@ npm --prefix backend start
 - `PORT`：监听端口，默认 `3000`。
 - `DB_PATH`：SQLite 文件路径，默认 `backend/data/notes.db`；上传图片放在数据库同级的 `uploads/` 目录。
 - `JWT_SECRET`：可选 JWT 密钥；不设置时生成随机值并保存在 SQLite `meta` 表中，重启时复用。
+- `INITIAL_ADMIN_USERNAME`：初始管理员用户名，默认 `admin`；只在数据库没有账号且设置了初始密码时使用。
+- `INITIAL_ADMIN_PASSWORD`：初始管理员密码（6-128 位）；留空时不自动创建账号。首次启动复用账号创建逻辑、scrypt 哈希和历史数据接管；配置无效时启动失败。已有任何账号时完全忽略初始管理员配置，重启不会新增账号或重置密码。真实密码只放在本机环境变量或 VPS 的 `.env` 中。
 - `ALLOW_REGISTER`：公开注册开关；服务默认允许注册，Docker Compose 默认关闭。数据库管理员在界面保存的设置优先于环境变量。关闭后仍允许创建首个管理员。
 - `STATIC_DIR`：可选生产静态文件目录；默认解析到 `frontend/dist`，可用于隔离部署测试。
+
+部署时先在 `.env` 中配置初始管理员，再启动服务并配置 HTTPS 反向代理，即可通过 HTTPS 登录，无需先建立 SSH 隧道。登录后在「账号设置」修改密码，在「用户管理」新增账号；「用户管理 → 开放注册」开关通过管理员接口保存到 SQLite `meta.allow_register`，重启后仍生效。未配置初始密码时保留首个注册用户成为管理员的流程。
 
 ## 检查
 
@@ -72,6 +76,7 @@ node --test backend/test/*.test.cjs
 ```
 
 所有接口测试必须使用系统临时目录中的独立数据库和上传目录；不要用 `backend/data/` 里的本机数据进行测试。测试程序应清理它创建的进程和临时文件。
+测试子进程应显式清空初始管理员环境变量，只有验证首启初始化行为时才设置，避免继承本机配置影响首个注册用户。
 
 ## 数据与权限约定
 
