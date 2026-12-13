@@ -16,6 +16,8 @@ import {
   findUser,
   findUserByToken,
   getColumns,
+  getGroups,
+  getNote,
   getTags,
   getUser,
   hasUploadReference,
@@ -25,8 +27,10 @@ import {
   ownsNotes,
   readMeta,
   removeColumn,
+  removeGroup,
   rotateToken,
   saveColumns,
+  saveGroups,
   saveTags,
   setNoteOrder,
   setPassword,
@@ -36,6 +40,7 @@ import {
   writeMeta,
   type Column,
   type NoteInput,
+  type NoteGroup,
   type Tag,
   type User,
 } from './db'
@@ -246,6 +251,7 @@ const sanitize = (uid: number, body: unknown): NoteInput => {
   if (typeof src.is_archived === 'boolean') input.is_archived = src.is_archived
   if (typeof src.in_progress === 'boolean') input.in_progress = src.in_progress
   if (typeof src.status === 'string' && src.status.length <= 32) input.status = src.status
+  if (src.group_id === null || typeof src.group_id === 'string') input.group_id = src.group_id
   if (src.tag === null || (typeof src.tag === 'string' && getTags(uid).some((t) => t.id === src.tag))) input.tag = src.tag as string | null
   for (const key of ['start_at', 'scheduled_at', 'completed_at'] as const) {
     if (src[key] === null || (typeof src[key] === 'string' && !Number.isNaN(Date.parse(src[key])))) input[key] = src[key] as string | null
@@ -255,8 +261,13 @@ const sanitize = (uid: number, body: unknown): NoteInput => {
 
 app.get('/api/notes', (req, res) => res.json(listNotes(req.user.id, req.query.archived === '1')))
 
+const validNoteGroup = (uid: number, input: NoteInput) => input.group_id === undefined || input.group_id === null ||
+  getGroups(uid).some((group) => group.id === input.group_id && group.column_id === (input.status ?? 'todo'))
+
 app.post('/api/notes', (req, res) => {
-  res.status(201).json(createNote(req.user.id, sanitize(req.user.id, req.body)))
+  const input = sanitize(req.user.id, req.body)
+  if (!validNoteGroup(req.user.id, input)) return res.status(400).json({ error: '分组不存在或不属于此列' })
+  res.status(201).json(createNote(req.user.id, input))
 })
 
 app.put('/api/notes/order', (req, res) => {
@@ -273,7 +284,11 @@ app.put('/api/notes/order', (req, res) => {
 })
 
 app.patch('/api/notes/:id', (req, res) => {
-  const note = updateNote(req.user.id, Number(req.params.id), sanitize(req.user.id, req.body))
+  const current = getNote(req.user.id, Number(req.params.id))
+  if (!current) return res.status(404).json({ error: 'not found' })
+  const input = sanitize(req.user.id, req.body)
+  if (!validNoteGroup(req.user.id, { ...input, status: input.status ?? current.status })) return res.status(400).json({ error: '分组不存在或不属于此列' })
+  const note = updateNote(req.user.id, current.id, input)
   if (!note) return res.status(404).json({ error: 'not found' })
   res.json(note)
 })
@@ -286,6 +301,35 @@ app.delete('/api/notes/:id', (req, res) => {
 const NAME_MAX = 20
 const isName = (name: unknown): name is string => typeof name === 'string' && name.trim().length > 0 && name.trim().length <= NAME_MAX
 const isColor = (c: unknown): c is Column['color'] => typeof c === 'string' && (COLORS as readonly string[]).includes(c)
+
+app.get('/api/groups', (req, res) => res.json(getGroups(req.user.id)))
+
+app.post('/api/groups', (req, res) => {
+  const { name, column_id } = req.body ?? {}
+  const column = getColumns(req.user.id).find((item) => item.id === column_id)
+  if (!isName(name) || !column || column.color === 'green') return res.status(400).json({ error: '请选择待办列，并填写 1-20 字的分组名称' })
+  const groups = getGroups(req.user.id)
+  if (groups.length >= 1000) return res.status(400).json({ error: '分组数量已达上限' })
+  const group: NoteGroup = { id: `g${crypto.randomBytes(12).toString('hex')}`, column_id, name: name.trim() }
+  saveGroups(req.user.id, [...groups, group])
+  res.status(201).json(group)
+})
+
+app.patch('/api/groups/:id', (req, res) => {
+  const groups = getGroups(req.user.id)
+  const group = groups.find((item) => item.id === req.params.id)
+  if (!group) return res.status(404).json({ error: 'not found' })
+  if (!isName(req.body?.name)) return res.status(400).json({ error: '分组名称需为 1-20 字' })
+  group.name = req.body.name.trim()
+  saveGroups(req.user.id, groups)
+  res.json(group)
+})
+
+app.delete('/api/groups/:id', (req, res) => {
+  if (!getGroups(req.user.id).some((group) => group.id === req.params.id)) return res.status(404).json({ error: 'not found' })
+  removeGroup(req.user.id, req.params.id)
+  res.status(204).end()
+})
 
 app.get('/api/columns', (req, res) => res.json(getColumns(req.user.id)))
 

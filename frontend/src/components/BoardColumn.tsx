@@ -1,4 +1,4 @@
-import { Archive, Plus, X } from 'lucide-react'
+import { Archive, ChevronsDownUp, ChevronsUpDown, FolderPlus, Plus, X } from 'lucide-react'
 import { useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { COLUMN_MIME, COLORS, COLOR_LIST, type Column } from '../types'
 import { startGhost } from '../lib/ghost'
@@ -11,39 +11,65 @@ interface Props {
   removable: boolean
   draggable?: boolean
   dragging?: boolean
+  highlightGap: boolean
   onDrop: (e: DragEvent<HTMLElement>) => void
   onHoverColumn: (after: boolean) => void
   onHoverGap: () => void
+  onLeaveColumn: () => void
   onDragColumn: (id: string | null) => void
   onRename: (name: string) => void
   onColor: (color: Column['color']) => void
   onRemove: () => void
   onArchive: () => void
   onAdd: (text: string) => void
+  onAddGroup: (name: string) => Promise<boolean>
+  allGroupsClosed?: boolean
+  onToggleGroups?: () => void
   done?: boolean
   hideHeader?: boolean
   children: ReactNode
 }
 
-export function BoardColumn({ column, count, placeholder, removable, draggable, dragging, done, hideHeader, onDrop, onHoverColumn, onHoverGap, onDragColumn, onRename, onColor, onRemove, onArchive, onAdd, children }: Props) {
+export function BoardColumn({
+  column, count, placeholder, removable, draggable, dragging, highlightGap, done, hideHeader, onDrop,
+  onHoverColumn, onHoverGap, onLeaveColumn, onDragColumn, onRename, onColor, onRemove, onArchive,
+  onAdd, onAddGroup, allGroupsClosed, onToggleGroups, children,
+}: Props) {
   const canHover = useCanHover()
   const ref = useRef<HTMLElement>(null)
-  const [over, setOver] = useState(false)
   const [editing, setEditing] = useState(false)
   const [palette, setPalette] = useState(false)
   const [adding, setAdding] = useState(false)
   const [draft, setDraft] = useState(column.name)
   const [text, setText] = useState('')
+  const [groupName, setGroupName] = useState('')
+  const [addingGroup, setAddingGroup] = useState(false)
+  const [savingGroup, setSavingGroup] = useState(false)
 
   const submit = () => {
     setEditing(false)
     if (draft.trim() && draft.trim() !== column.name) onRename(draft.trim())
   }
 
+  const closeGroupForm = () => {
+    setGroupName('')
+    setAddingGroup(false)
+  }
+
+  const createGroup = async () => {
+    if (!groupName.trim() || savingGroup) return
+    setSavingGroup(true)
+    try {
+      if (await onAddGroup(groupName.trim())) closeGroupForm()
+    } finally {
+      setSavingGroup(false)
+    }
+  }
+
   return (
     <section
       ref={ref}
-      className={`board-column flex ${hideHeader ? 'h-auto' : 'h-full min-h-0'} min-w-[220px] flex-1 flex-col rounded-xl p-2.5 transition-[opacity,background-color] duration-200 ${over ? 'bg-amber-400/10' : 'bg-white/60'} ${
+      className={`board-column flex ${hideHeader ? 'h-auto' : 'h-full min-h-0'} min-w-[220px] flex-1 flex-col rounded-xl p-2.5 transition-[opacity,background-color] duration-200 ${highlightGap ? 'bg-amber-400/10' : 'bg-white/60'} ${
         dragging ? 'opacity-40' : ''
       }`}
       onDragOver={(e) => {
@@ -52,16 +78,14 @@ export function BoardColumn({ column, count, placeholder, removable, draggable, 
           const rect = e.currentTarget.getBoundingClientRect()
           onHoverColumn(e.clientX > rect.left + rect.width / 2)
         } else {
-          setOver(true)
           onHoverGap()
         }
       }}
       onDragLeave={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(false)
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) onLeaveColumn()
       }}
       onDrop={(e) => {
         e.preventDefault()
-        setOver(false)
         onDrop(e)
       }}
     >
@@ -151,6 +175,40 @@ export function BoardColumn({ column, count, placeholder, removable, draggable, 
             )}
           </header>
           )}
+      {!done && (addingGroup ? (
+          <form
+            className="group-composer mb-2 flex shrink-0 items-center gap-1 rounded-lg border border-amber-400/60 bg-white py-1 pl-2 pr-1"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void createGroup()
+            }}
+          >
+            <input
+              autoFocus aria-label="分组名称" placeholder="分组名称，如购物清单" maxLength={20}
+              value={groupName} readOnly={savingGroup}
+              className="min-w-0 flex-1 bg-transparent px-1 text-sm text-gray-700 outline-none"
+              onChange={(event) => setGroupName(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+                if (event.key === 'Escape' && !savingGroup) closeGroupForm()
+              }}
+            />
+            <button type="submit" disabled={savingGroup || !groupName.trim()} className="group-submit">创建</button>
+            <button type="button" disabled={savingGroup} aria-label="取消新建分组" className="group-icon-btn" onClick={closeGroupForm}><X size={15} /></button>
+          </form>
+        ) : (
+          <div className="mb-2 flex shrink-0 items-center justify-between gap-1">
+            <button className="group-tool-btn" onClick={() => setAddingGroup(true)}>
+              <FolderPlus size={14} />新建分组
+            </button>
+            {allGroupsClosed !== undefined && onToggleGroups && (
+              <button className="group-tool-btn" onClick={onToggleGroups}>
+                {allGroupsClosed ? <ChevronsUpDown size={14} /> : <ChevronsDownUp size={14} />}
+                {allGroupsClosed ? '全部展开' : '全部收起'}
+              </button>
+            )}
+          </div>
+      ))}
       <div className={`flex min-h-24 flex-1 flex-col gap-3 px-0.5 pb-0.5 ${hideHeader ? 'overflow-visible' : 'board-scroll min-h-0 overflow-y-auto'}`}>
         {adding && (
           <form

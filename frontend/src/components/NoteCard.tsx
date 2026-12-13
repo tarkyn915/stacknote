@@ -19,12 +19,13 @@ import { startGhost } from '../lib/ghost'
 import { useCanHover } from '../lib/useCanHover'
 import { formatRange, formatSpan, formatTime, fullTime, parseTime, toLocalInput } from '../lib/time'
 import { copyText, toast, uploadImage } from '../lib/toast'
-import { COLORS, COLOR_LIST, noteColors, type Column, type Note, type NotePatch, type SaveState, type Tag } from '../types'
+import { COLORS, COLOR_LIST, noteColors, type Column, type Note, type NoteGroup, type NotePatch, type SaveState, type Tag } from '../types'
 
 interface Props {
   note: Note
   columns: Column[]
   tags: Tag[]
+  groups?: NoteGroup[]
   saveState?: SaveState
   autoFocus?: boolean
   boardDrag?: boolean
@@ -59,7 +60,7 @@ const Item = ({ icon, children, onClick, danger, active }: { icon: ReactNode; ch
   </button>
 )
 
-export function NoteCard({ note, columns, tags, saveState, autoFocus, boardDrag, muted, done, onToggleDone, onDelete, onManageTags, onPatch, onContent, onDragNote }: Props) {
+export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocus, boardDrag, muted, done, onToggleDone, onDelete, onManageTags, onPatch, onContent, onDragNote }: Props) {
   const canHover = useCanHover()
   const editorRef = useRef<HTMLDivElement>(null)
   const dragOk = useRef(false)
@@ -330,7 +331,14 @@ export function NoteCard({ note, columns, tags, saveState, autoFocus, boardDrag,
                 </>
               ))}
 
-            {menu === 'move' && panel('移至', <>{columns.map((c) => choice(c.name, c.id === note.status, () => (onPatch(note.id, { status: c.id }), setMenu(null))))}</>)}
+            {menu === 'move' && panel('移至', <div className="max-h-[50dvh] overflow-y-auto">{columns.map((c) => (
+              <div key={c.id}>
+                {choice(c.name, c.id === note.status && !note.group_id, () => (onPatch(note.id, { status: c.id, group_id: null }), setMenu(null)))}
+                {c.color !== 'green' && groups.filter((group) => group.column_id === c.id).map((group) => (
+                  <div key={group.id} className="pl-3">{choice(`↳ ${group.name}`, note.status === c.id && note.group_id === group.id, () => (onPatch(note.id, { status: c.id, group_id: group.id }), setMenu(null)))}</div>
+                ))}
+              </div>
+            ))}</div>)}
 
             {menu === 'color' &&
               panel('颜色', (

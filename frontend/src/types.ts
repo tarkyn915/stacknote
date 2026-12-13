@@ -7,6 +7,7 @@ export interface Note {
   color: Color
   is_pinned: boolean
   status: string
+  group_id: string | null
   tag: string | null
   start_at: string | null
   scheduled_at: string | null
@@ -18,7 +19,7 @@ export interface Note {
 }
 
 export type NotePatch = Partial<
-  Pick<Note, 'content' | 'color' | 'is_pinned' | 'status' | 'tag' | 'start_at' | 'scheduled_at' | 'is_archived' | 'in_progress' | 'completed_at'>
+  Pick<Note, 'content' | 'color' | 'is_pinned' | 'status' | 'group_id' | 'tag' | 'start_at' | 'scheduled_at' | 'is_archived' | 'in_progress' | 'completed_at'>
 >
 
 export interface Column {
@@ -31,6 +32,12 @@ export interface Tag {
   id: string
   name: string
   color: Paint
+}
+
+export interface NoteGroup {
+  id: string
+  column_id: string
+  name: string
 }
 
 export interface User {
@@ -60,6 +67,7 @@ export const COLOR_LIST = Object.keys(COLORS) as Paint[]
 
 export const pickState = (n: Note): NotePatch => ({
   status: n.status,
+  group_id: n.group_id,
   completed_at: n.completed_at,
   is_pinned: n.is_pinned,
   in_progress: n.in_progress,

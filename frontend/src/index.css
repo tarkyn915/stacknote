@@ -91,6 +91,29 @@
   --tw-ring-color: #52525b;
 }
 
+[data-theme='dark'] .task-group {
+  border-color: #414148;
+  background: rgba(255, 255, 255, 0.025);
+}
+
+[data-theme='dark'] .task-group .border-gray-300 {
+  border-color: #52525b;
+}
+
+.task-group[data-over='true'] {
+  border-color: #fbbf24;
+  background: rgb(251 191 36 / 0.1);
+}
+
+[data-theme='dark'] .group-submit {
+  color: #fcd34d;
+}
+
+[data-theme='dark'] :is(.group-tool-btn, .group-icon-btn):hover {
+  color: #f4f4f5;
+  background-color: rgb(255 255 255 / 0.08);
+}
+
 [data-theme='dark'] .hover\:bg-gray-100:hover,
 [data-theme='dark'] .hover\:bg-gray-50:hover {
   background-color: #3f3f46;
@@ -483,6 +506,33 @@
     @apply rounded p-0.5 text-gray-400 transition-colors;
   }
 
+  .group-tool-btn,
+  .group-icon-btn {
+    @apply flex h-8 shrink-0 items-center justify-center rounded-md text-gray-500 transition-colors hover:bg-black/5 hover:text-gray-700;
+  }
+  .group-tool-btn {
+    @apply gap-1.5 px-2 text-xs;
+  }
+  .group-icon-btn {
+    @apply w-8;
+  }
+  .group-submit {
+    @apply h-8 rounded-md px-2 text-xs font-medium text-amber-700 hover:bg-amber-400/10 disabled:opacity-40;
+  }
+  @media (hover: none), (pointer: coarse) {
+    .group-drag-hint {
+      display: none;
+    }
+    .group-tool-btn,
+    .group-icon-btn,
+    .group-submit {
+      height: 40px;
+    }
+    .group-icon-btn {
+      width: 40px;
+    }
+  }
+
   .drag-ghost {
     position: fixed;
     left: 0;
@@ -548,6 +598,8 @@
 
 @media (max-width: 768px) {
   input,
+  .group-composer input,
+  .task-group input,
   textarea,
   select,
   .editor {

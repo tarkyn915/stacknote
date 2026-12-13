@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { COLORS, exportUserData, ownsLegacyUploads, restoreUserData, type BackupNote, type Color, type Column, type Tag } from './db'
+import { COLORS, exportUserData, ownsLegacyUploads, restoreUserData, type BackupNote, type Color, type Column, type NoteGroup, type Tag } from './db'
 
 const FORMAT = 'sticky-notes-backup'
 const VERSION = 1
@@ -27,6 +27,7 @@ export interface UserBackup {
   notes: BackupNote[]
   columns: Column[]
   tags: Tag[]
+  groups: NoteGroup[]
   images: BackupImage[]
 }
 
@@ -59,6 +60,7 @@ export const createUserBackup = (uid: number, uploadDir: string): UserBackup => 
     // Orphaned legacy references use the same fallback as the board UI.
     if (!columnIds.has(note.status)) note.status = data.columns[0].id
     if (note.tag !== null && !tagIds.has(note.tag)) note.tag = null
+    if (!data.groups.some((group) => group.id === note.group_id && group.column_id === note.status)) note.group_id = null
   }
   const images = new Map<string, string>()
   let totalImageBytes = 0
@@ -129,11 +131,24 @@ export const validateUserBackup = (value: unknown): UserBackup => {
     return { id: item.id, name: item.name.trim(), color: item.color }
   })
 
+  if (value.groups !== undefined && (!Array.isArray(value.groups) || value.groups.length > 1000)) throw new BackupError('备份文件中的分组数据无效')
+  const groupIds = new Set<string>()
+  const groups = ((value.groups ?? []) as unknown[]).map((item): NoteGroup => {
+    if (!isRecord(item) || typeof item.id !== 'string' || !/^[\w-]{1,128}$/.test(item.id) || groupIds.has(item.id) ||
+      typeof item.column_id !== 'string' || !columnIds.has(item.column_id) ||
+      typeof item.name !== 'string' || !item.name.trim() || item.name.trim().length > 20) {
+      throw new BackupError('备份文件中的分组数据无效')
+    }
+    groupIds.add(item.id)
+    return { id: item.id, column_id: item.column_id, name: item.name.trim() }
+  })
+
   const notes = value.notes.map((item): BackupNote => {
     if (!isRecord(item) || typeof item.content !== 'string' || item.content.length > 1024 * 1024 ||
       !isColor(item.color) || typeof item.is_pinned !== 'boolean' || typeof item.is_archived !== 'boolean' ||
       typeof item.in_progress !== 'boolean' || typeof item.status !== 'string' || !columnIds.has(item.status) ||
       !(item.tag === null || (typeof item.tag === 'string' && tagIds.has(item.tag))) ||
+      !(item.group_id === undefined || item.group_id === null || groups.some((group) => group.id === item.group_id && group.column_id === item.status)) ||
       !(item.start_at === null || isDate(item.start_at)) || !(item.scheduled_at === null || isDate(item.scheduled_at)) ||
       !(item.completed_at === null || isDate(item.completed_at)) || !isDate(item.created_at) || !isDate(item.updated_at) ||
       !(item.sort_order === null || (Number.isSafeInteger(item.sort_order) && Number(item.sort_order) >= 0))) {
@@ -144,6 +159,7 @@ export const validateUserBackup = (value: unknown): UserBackup => {
       color: item.color,
       is_pinned: item.is_pinned,
       status: item.status,
+      group_id: typeof item.group_id === 'string' ? item.group_id : null,
       tag: item.tag,
       start_at: item.start_at,
       scheduled_at: item.scheduled_at,
@@ -189,6 +205,7 @@ export const validateUserBackup = (value: unknown): UserBackup => {
     notes,
     columns,
     tags,
+    groups,
     images,
   }
 }
@@ -216,7 +233,7 @@ export const restoreUserBackup = (uid: number, backup: UserBackup, uploadDir: st
       ...note,
       content: note.content.replace(new RegExp(IMAGE_REFERENCE.source, 'gi'), (_match, prefix: string, source: string) => prefix + (urlMap.get(source) ?? source)),
     }))
-    restoreUserData(uid, { notes, columns: backup.columns, tags: backup.tags })
+    restoreUserData(uid, { notes, columns: backup.columns, tags: backup.tags, groups: backup.groups })
   } catch (error) {
     for (const filename of newFiles) {
       try { fs.unlinkSync(path.join(userDir, filename)) } catch {}

@@ -1,9 +1,11 @@
-import type { Column, Note, NotePatch, Tag, User } from '../types'
+import type { Column, Note, NoteGroup, NotePatch, Tag, User } from '../types'
 
 const STORAGE_KEY = 'token'
 const pendingWrites = new Set<Promise<unknown>>()
+let writeVersion = 0
 
 const trackWrite = <T>(promise: Promise<T>): Promise<T> => {
+  writeVersion += 1
   pendingWrites.add(promise)
   void promise.then(
     () => pendingWrites.delete(promise),
@@ -39,11 +41,13 @@ const responseError = async (res: Response) => {
   return new ApiError(res.status, err?.error ?? res.statusText)
 }
 
-function request<T>(path: string, method = 'GET', body?: unknown, keepalive = false): Promise<T> {
+function request<T>(path: string, method = 'GET', body?: unknown, keepalive = false, signal?: AbortSignal): Promise<T> {
   const operation = (async () => {
     const res = await fetch(path, {
       method,
       keepalive,
+      signal,
+      cache: method === 'GET' ? 'no-store' : undefined,
       headers: {
         Authorization: `Bearer ${getKey() ?? ''}`,
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
@@ -70,6 +74,7 @@ const auth = async (path: string, body: { username: string; password: string }) 
 export const api = {
   waitForWrites,
   hasPendingWrites: () => pendingWrites.size > 0,
+  writeVersion: () => writeVersion,
   exportData: () => request<Record<string, unknown>>('/api/data/export'),
   importData: (backup: unknown) => trackWrite((async () => {
     const res = await fetch('/api/data/import', {
@@ -113,20 +118,36 @@ export const api = {
     return (await res.json()) as { url: string }
   })()),
 
-  list: (archived = false) => request<Note[]>(`/api/notes${archived ? '?archived=1' : ''}`),
+  list: (archived = false, signal?: AbortSignal) => request<Note[]>(`/api/notes${archived ? '?archived=1' : ''}`, 'GET', undefined, false, signal),
   create: (body: NotePatch = {}) => request<Note>('/api/notes', 'POST', body),
   update: (id: number, patch: NotePatch, keepalive = false) =>
     request<Note>(`/api/notes/${id}`, 'PATCH', patch, keepalive),
   remove: (id: number, keepalive = false) => request<void>(`/api/notes/${id}`, 'DELETE', undefined, keepalive),
   reorderNotes: (ids: number[]) => request<void>('/api/notes/order', 'PUT', { ids }),
-  columns: () => request<Column[]>('/api/columns'),
+  groups: async (signal?: AbortSignal) => {
+    try { return await request<NoteGroup[]>('/api/groups', 'GET', undefined, false, signal) }
+    catch (error) {
+      if (error instanceof ApiError && error.status === 404) return []
+      throw error
+    }
+  },
+  addGroup: async (column_id: string, name: string) => {
+    try { return await request<NoteGroup>('/api/groups', 'POST', { column_id, name }) }
+    catch (error) {
+      if (error instanceof ApiError && error.status === 404) throw new Error('请先重启本机服务，再使用新建分组')
+      throw error
+    }
+  },
+  renameGroup: (id: string, name: string) => request<NoteGroup>(`/api/groups/${id}`, 'PATCH', { name }),
+  removeGroup: (id: string) => request<void>(`/api/groups/${id}`, 'DELETE'),
+  columns: (signal?: AbortSignal) => request<Column[]>('/api/columns', 'GET', undefined, false, signal),
   addColumn: (name: string) => request<Column>('/api/columns', 'POST', { name }),
   removeColumn: (id: string) => request<void>(`/api/columns/${id}`, 'DELETE'),
   archiveColumn: (id: string) => request<{ count: number }>(`/api/columns/${id}/archive`, 'POST'),
   updateColumn: (id: string, patch: Partial<Pick<Column, 'name' | 'color'>>) =>
     request<Column>(`/api/columns/${id}`, 'PATCH', patch),
   reorderColumns: (ids: string[]) => request<Column[]>('/api/columns', 'PUT', { ids }),
-  tags: () => request<Tag[]>('/api/tags'),
+  tags: (signal?: AbortSignal) => request<Tag[]>('/api/tags', 'GET', undefined, false, signal),
   addTag: (body: { name: string; color: string }) => request<Tag>('/api/tags', 'POST', body),
   updateTag: (id: string, patch: Partial<Pick<Tag, 'name' | 'color'>>) => request<Tag>(`/api/tags/${id}`, 'PATCH', patch),
   removeTag: (id: string) => request<void>(`/api/tags/${id}`, 'DELETE'),

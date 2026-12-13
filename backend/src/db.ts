@@ -12,6 +12,7 @@ export interface Note {
   color: Color
   is_pinned: boolean
   status: string
+  group_id: string | null
   tag: string | null
   start_at: string | null
   scheduled_at: string | null
@@ -28,6 +29,7 @@ export interface NoteInput {
   is_pinned?: boolean
   in_progress?: boolean
   status?: string
+  group_id?: string | null
   tag?: string | null
   start_at?: string | null
   scheduled_at?: string | null
@@ -47,11 +49,18 @@ export interface Tag {
   color: Color
 }
 
+export interface NoteGroup {
+  id: string
+  column_id: string
+  name: string
+}
+
 export type BackupNote = Omit<Note, 'id' | 'user_id'> & { sort_order: number | null }
 export interface UserBackupData {
   notes: BackupNote[]
   columns: Column[]
   tags: Tag[]
+  groups: NoteGroup[]
 }
 
 export interface User {
@@ -129,6 +138,7 @@ addColumn('tag', 'TEXT')
 addColumn('completed_at', 'DATETIME')
 addColumn('in_progress', 'INTEGER NOT NULL DEFAULT 0')
 addColumn('user_id', 'INTEGER')
+addColumn('group_id', 'TEXT')
 db.exec('CREATE INDEX IF NOT EXISTS notes_user_archive_order_idx ON notes (user_id, is_archived, is_pinned, sort_order)')
 db.exec('CREATE INDEX IF NOT EXISTS notes_user_status_idx ON notes (user_id, status)')
 if (!db.prepare('SELECT 1 FROM meta WHERE key = ?').get('migration:note-color-auto')) {
@@ -140,7 +150,7 @@ if (!db.prepare('SELECT 1 FROM meta WHERE key = ?').get('migration:note-color-au
 db.prepare("UPDATE notes SET status = 'todo' WHERE status IS NULL").run()
 
 const toNote = (row: Row): Note => ({ ...row, is_pinned: !!row.is_pinned, is_archived: !!row.is_archived, in_progress: !!row.in_progress })
-const getNote = (uid: number, id: number) => {
+export const getNote = (uid: number, id: number) => {
   const row = db.prepare('SELECT * FROM notes WHERE id = ? AND user_id = ?').get(id, uid) as Row | undefined
   return row ? toNote(row) : undefined
 }
@@ -169,9 +179,11 @@ export const ownsNotes = (uid: number, ids: number[]) =>
 
 export const createNote = (uid: number, input: NoteInput): Note => {
   const done = !!input.status && getColumns(uid).find((c) => c.id === input.status)?.color === 'green'
+  const status = input.status ?? 'todo'
+  const group = getGroups(uid).find((g) => g.id === input.group_id && g.column_id === status)
   const info = db
-    .prepare('INSERT INTO notes (user_id, content, color, status, tag, completed_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(uid, input.content ?? '', input.color ?? 'auto', input.status ?? 'todo', input.tag ?? null, done ? new Date().toISOString() : null)
+    .prepare('INSERT INTO notes (user_id, content, color, status, tag, completed_at, group_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(uid, input.content ?? '', input.color ?? 'auto', status, input.tag ?? null, done ? new Date().toISOString() : null, group?.id ?? null)
   return getNote(uid, Number(info.lastInsertRowid))!
 }
 
@@ -191,6 +203,11 @@ export const updateNote = (uid: number, id: number, patch: NoteInput): Note | un
   if (patch.tag !== undefined) {
     sets.push('tag = ?')
     values.push(patch.tag)
+  }
+  if (statusChanged || patch.group_id !== undefined) {
+    const group = getGroups(uid).find((g) => g.id === patch.group_id && g.column_id === (patch.status ?? current.status))
+    sets.push('group_id = ?')
+    values.push(group?.id ?? null)
   }
   if (statusChanged || patch.completed_at !== undefined) {
     sets.push('completed_at = ?')
@@ -252,9 +269,24 @@ export const getTags = (uid: number): Tag[] => {
 }
 export const saveTags = (uid: number, tags: Tag[]) => writeMeta(`tags:${uid}`, JSON.stringify(tags))
 
+export const getGroups = (uid: number): NoteGroup[] => {
+  const raw = parseMeta<unknown>(`groups:${uid}`, [])
+  if (!Array.isArray(raw)) return []
+  const columns = getColumns(uid)
+  return raw.filter((item): item is unknown & NoteGroup => isRecord(item) && typeof item.id === 'string' &&
+    typeof item.name === 'string' && !!item.name.trim() && typeof item.column_id === 'string' &&
+    columns.some((column) => column.id === item.column_id))
+    .map(({ id, column_id, name }) => ({ id, column_id, name }))
+}
+export const saveGroups = (uid: number, groups: NoteGroup[]) => writeMeta(`groups:${uid}`, JSON.stringify(groups))
+export const removeGroup = (uid: number, id: string) => db.transaction(() => {
+  saveGroups(uid, getGroups(uid).filter((group) => group.id !== id))
+  db.prepare('UPDATE notes SET group_id = NULL WHERE user_id = ? AND group_id = ?').run(uid, id)
+})()
+
 export const exportUserData = (uid: number): UserBackupData => {
   const rows = db.prepare(`
-    SELECT content, color, is_pinned, status, tag, start_at, scheduled_at, sort_order,
+    SELECT content, color, is_pinned, status, group_id, tag, start_at, scheduled_at, sort_order,
       is_archived, completed_at, in_progress, created_at, updated_at
     FROM notes WHERE user_id = ? ORDER BY is_archived, sort_order IS NULL, sort_order, id
   `).all(uid) as (Omit<BackupNote, 'is_pinned' | 'is_archived' | 'in_progress'> & {
@@ -272,6 +304,7 @@ export const exportUserData = (uid: number): UserBackupData => {
     })),
     columns: getColumns(uid),
     tags: getTags(uid),
+    groups: getGroups(uid),
   }
 }
 
@@ -279,11 +312,12 @@ export const restoreUserData = (uid: number, data: UserBackupData) => db.transac
   db.prepare('DELETE FROM notes WHERE user_id = ?').run(uid)
   saveColumns(uid, data.columns)
   saveTags(uid, data.tags)
+  saveGroups(uid, data.groups)
   const insert = db.prepare(`
     INSERT INTO notes (
       user_id, content, color, is_pinned, status, tag, start_at, scheduled_at, sort_order,
-      is_archived, completed_at, in_progress, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      is_archived, completed_at, in_progress, created_at, updated_at, group_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   for (const note of data.notes) {
     insert.run(
@@ -301,6 +335,7 @@ export const restoreUserData = (uid: number, data: UserBackupData) => db.transac
       note.in_progress ? 1 : 0,
       note.created_at,
       note.updated_at,
+      note.group_id,
     )
   }
 })()
@@ -317,10 +352,12 @@ export const removeColumn = (uid: number, id: string) => {
   if (!target || cols.length <= 1) return false
   const next = cols.filter((c) => c.id !== id)
   const fallback = next[0]
+  const groups = getGroups(uid)
   db.transaction(() => {
     db.prepare('UPDATE notes SET status = ?, completed_at = ?, is_pinned = CASE WHEN ? THEN 0 ELSE is_pinned END, in_progress = CASE WHEN ? THEN 0 ELSE in_progress END WHERE user_id = ? AND status = ?')
       .run(fallback.id, fallback.color === 'green' ? new Date().toISOString() : null, fallback.color === 'green' ? 1 : 0, fallback.color === 'green' ? 1 : 0, uid, id)
     saveColumns(uid, next)
+    saveGroups(uid, groups.map((group) => group.column_id === id ? { ...group, column_id: fallback.id } : group))
   })()
   return true
 }
@@ -336,7 +373,7 @@ export const ownsLegacyUploads = (uid: number) => getUser(uid)?.role === 'admin'
 export const listUsers = () => db.prepare('SELECT id, username, role, created_at FROM users ORDER BY id').all() as Omit<User, 'password_hash' | 'api_token'>[]
 export const deleteUser = (id: number) => db.transaction(() => {
   db.prepare('DELETE FROM notes WHERE user_id = ?').run(id)
-  for (const key of [`columns:${id}`, `tags:${id}`]) db.prepare('DELETE FROM meta WHERE key = ?').run(key)
+  for (const key of [`columns:${id}`, `tags:${id}`, `groups:${id}`]) db.prepare('DELETE FROM meta WHERE key = ?').run(key)
   db.prepare('DELETE FROM users WHERE id = ?').run(id)
 })()
 

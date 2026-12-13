@@ -1,29 +1,32 @@
 import { ChevronDown, MoreHorizontal, Plus, Search, X } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { AccountModal, type AccountTab, type Preferences } from './components/AccountModal'
 import { ArchiveModal } from './components/ArchiveModal'
 import { TagsModal } from './components/TagsModal'
 import { BoardColumn } from './components/BoardColumn'
 import { HistoryGroup } from './components/HistoryGroup'
+import { TaskGroup } from './components/TaskGroup'
 import { Login } from './components/Login'
 import { NoteCard } from './components/NoteCard'
 import { QuickCapture } from './components/QuickCapture'
 import { ToastBar } from './components/ToastBar'
 import { Widget } from './components/Widget'
 import { api, ApiError, getKey, setKey } from './lib/api'
+import { boardColumns, type ColumnView } from './lib/board'
 import { groupNotesByDay } from './lib/noteDays'
 import { flipCards, snapshotCards } from './lib/flip'
 import { ghostState } from './lib/ghost'
 import { subscribeToast, toast } from './lib/toast'
 import { formatStackDay } from './lib/time'
 import { useCanHover } from './lib/useCanHover'
-import type { Column, Note, NotePatch, SaveState, Tag, User } from './types'
+import type { Column, Note, NoteGroup, NotePatch, SaveState, Tag, User } from './types'
 import { COLUMN_MIME, COLORS, pickState } from './types'
 
 type Phase = 'checking' | 'login' | 'ready' | 'offline'
 
 const SAVE_DELAY = 500
+const SYNC_INTERVAL = 5000
 const RESTORED_KEY = 'sticky-notes:data-restored'
 const preferenceKey = (id: number) => `preferences:${id}`
 const readPreferences = (id: number): Preferences => {
@@ -75,10 +78,14 @@ export default function App() {
     return () => mq.removeEventListener('change', onChange)
   }, [])
   const [tab, setTab] = useState<string | null>(null)
+  const [searchTab, setSearchTab] = useState<string | null>(null)
   const [phase, setPhase] = useState<Phase>(getKey() ? 'checking' : 'login')
   const [notes, setNotes] = useState<Note[]>([])
   const [columns, setColumns] = useState<Column[]>([])
   const [tags, setTags] = useState<Tag[]>([])
+  const [groups, setGroups] = useState<NoteGroup[]>([])
+  const [closedGroups, setClosedGroups] = useState<Set<string>>(() => new Set())
+  const [searchClosedGroups, setSearchClosedGroups] = useState<Set<string>>(() => new Set())
   const [tagsOpen, setTagsOpen] = useState(false)
   const [accountOpen, setAccountOpen] = useState(false)
   const [accountTab, setAccountTab] = useState<AccountTab>('account')
@@ -107,7 +114,8 @@ export default function App() {
   const [adding, setAdding] = useState(false)
   const [dragCol, setDragCol] = useState<string | null>(null)
   const [dragNote, setDragNote] = useState<{ id: number; from: string } | null>(null)
-  const [dropTarget, setDropTarget] = useState<{ col: string; target?: number; before: boolean } | null>(null)
+  const [dropTarget, setDropTarget] = useState<{ col: string; group: string | null; target?: number; before: boolean } | null>(null)
+  const highlightedArea = dragNote && dropTarget?.target === undefined ? dropTarget : null
   const endDragNote = useCallback(() => {
     setDragNote(null)
     setDropTarget(null)
@@ -120,6 +128,8 @@ export default function App() {
   const [archiveOpen, setArchiveOpen] = useState(false)
   const [captureOpen, setCaptureOpen] = useState(false)
   const [query, setQueryValue] = useState('')
+  const q = query.trim().toLowerCase()
+  const board = useMemo(() => boardColumns(columns, groups, notes, q), [columns, groups, notes, q])
   const [expandedDays, setExpandedDays] = useState<Set<string>>(() => new Set())
   const [searchClosedDays, setSearchClosedDays] = useState<Set<string>>(() => new Set())
   const [today, setToday] = useState(() => new Date().toDateString())
@@ -128,7 +138,9 @@ export default function App() {
 
   const setQuery = (value: string) => {
     setQueryValue(value)
+    setSearchTab(null)
     setSearchClosedDays(new Set())
+    setSearchClosedGroups(new Set())
   }
 
   useEffect(() => {
@@ -159,12 +171,19 @@ export default function App() {
   const writeVersion = useRef(0)
   const sessionVersion = useRef(0)
   const loggingOut = useRef(false)
+  const syncRequest = useRef<AbortController | null>(null)
   const noticeTimer = useRef<ReturnType<typeof setTimeout>>()
   const mounted = useRef(false)
   const notesRef = useRef(notes)
+  const columnsRef = useRef(columns)
+  const tagsRef = useRef(tags)
+  const groupsRef = useRef(groups)
   const saveStatesRef = useRef(saveStates)
   useEffect(() => {
     notesRef.current = notes
+    columnsRef.current = columns
+    tagsRef.current = tags
+    groupsRef.current = groups
     saveStatesRef.current = saveStates
   })
 
@@ -173,12 +192,17 @@ export default function App() {
       api.me().then((user) => {
         setUser(user)
         setPreferences(readPreferences(user.id))
-        return Promise.all([api.list(), api.columns(), api.tags()])
+        try {
+          const saved: unknown = JSON.parse(localStorage.getItem(`closed-groups:${user.id}`) ?? '[]')
+          setClosedGroups(new Set(Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string') : []))
+        } catch { setClosedGroups(new Set()) }
+        return Promise.all([api.list(), api.columns(), api.tags(), api.groups()])
       }).then(
-        ([notes, columns, tags]) => {
+        ([notes, columns, tags, groups]) => {
           setNotes(notes)
           setColumns(columns)
           setTags(tags)
+          setGroups(groups)
           savedTags.current = new Map(tags.map((t) => [t.id, t]))
           setPhase('ready')
         },
@@ -273,10 +297,18 @@ export default function App() {
           }, 1500)
           savedTimers.current.set(id, timer)
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           if (inFlight.current.get(id) !== request) return
           inFlight.current.delete(id)
           if (session !== sessionVersion.current || deletedIds.current.has(id)) return
+          if (error instanceof ApiError && error.status === 400 && body.group_id) {
+            const retry = { ...body, ...queued.current.get(id) }
+            if (retry.group_id === body.group_id) retry.group_id = null
+            queued.current.set(id, retry)
+            if (mounted.current) setNotes((items) => items.map((note) => note.id === id && note.group_id === body.group_id ? { ...note, group_id: null } : note))
+            sendPatch(id, retry, request.keepalive)
+            return
+          }
           queued.current.set(id, { ...body, ...queued.current.get(id) })
           if (mounted.current) setSaveState(id, 'error')
         })
@@ -309,20 +341,74 @@ export default function App() {
   }, [send])
 
   const sync = useCallback(async () => {
+    if (phase !== 'ready' || location.pathname === '/widget' || loggingOut.current || !getKey() ||
+      document.visibilityState !== 'visible' || !navigator.onLine || syncRequest.current) return
     for (const [id, patch] of [...queued.current]) {
       if (saveStatesRef.current[id] === 'error') send(id, patch)
     }
-    const canSync = () => !document.activeElement?.closest('.editor') &&
+    const canSync = () => !tagsOpen && !captureOpen && !accountOpen && !adding && !dragCol && !dragNote &&
+      !document.activeElement?.closest('.editor, .board-column input, .board-column textarea') &&
+      !api.hasPendingWrites() &&
       !queued.current.size && !inFlight.current.size && !pendingDeletes.current.size &&
       !Object.values(saveStatesRef.current).some((s) => s === 'dirty' || s === 'saving' || s === 'error')
     if (!canSync()) return
+    const controller = new AbortController()
+    syncRequest.current = controller
+    const timeout = setTimeout(() => controller.abort(), 15000)
     const version = writeVersion.current
+    const apiVersion = api.writeVersion()
     const session = sessionVersion.current
+    const key = getKey()
     const previous = notesRef.current
-    const fresh = await api.list().catch(() => null)
-    if (fresh && canSync() && version === writeVersion.current && session === sessionVersion.current &&
-      previous === notesRef.current && JSON.stringify(fresh) !== JSON.stringify(notesRef.current)) setNotes(fresh)
-  }, [send])
+    const previousColumns = columnsRef.current
+    const previousTags = tagsRef.current
+    const previousGroups = groupsRef.current
+    const current = () => mounted.current && !controller.signal.aborted && !loggingOut.current &&
+      session === sessionVersion.current && key === getKey()
+    try {
+      const [fresh, freshColumns, freshTags, freshGroups] = await Promise.all([
+        api.list(false, controller.signal), api.columns(controller.signal), api.tags(controller.signal), api.groups(controller.signal),
+      ])
+      if (!current() || !canSync() || version !== writeVersion.current || apiVersion !== api.writeVersion() ||
+        previous !== notesRef.current || previousColumns !== columnsRef.current || previousTags !== tagsRef.current || previousGroups !== groupsRef.current) return
+      if (JSON.stringify(fresh) !== JSON.stringify(previous)) setNotes(fresh)
+      if (JSON.stringify(freshColumns) !== JSON.stringify(previousColumns)) {
+        setColumns(freshColumns)
+        setTab((selected) => freshColumns.some((col) => col.id === selected) ? selected : null)
+      }
+      if (JSON.stringify(freshTags) !== JSON.stringify(previousTags)) {
+        setTags(freshTags)
+        savedTags.current = new Map(freshTags.map((tag) => [tag.id, tag]))
+      }
+      if (JSON.stringify(freshGroups) !== JSON.stringify(previousGroups)) setGroups(freshGroups)
+    } catch (err) {
+      if (current() && canSync() && version === writeVersion.current && apiVersion === api.writeVersion() &&
+        previous === notesRef.current && previousColumns === columnsRef.current && previousTags === tagsRef.current && previousGroups === groupsRef.current &&
+        err instanceof ApiError && err.status === 401) {
+        sessionVersion.current += 1
+        setKey(null)
+        setUser(null)
+        setNotes([])
+        setColumns([])
+        setTags([])
+        setGroups([])
+        setPhase('login')
+      }
+    } finally {
+      clearTimeout(timeout)
+      controller.abort()
+      if (syncRequest.current === controller) syncRequest.current = null
+    }
+  }, [send, phase, tagsOpen, captureOpen, accountOpen, adding, dragCol, dragNote])
+
+  useEffect(() => {
+    if (phase !== 'ready' || location.pathname === '/widget') return
+    const timer = setInterval(() => void sync(), SYNC_INTERVAL)
+    return () => {
+      clearInterval(timer)
+      syncRequest.current?.abort()
+    }
+  }, [phase, sync])
 
   useEffect(() => {
     const onVisibility = () => (document.visibilityState === 'visible' ? sync() : flush())
@@ -367,9 +453,9 @@ export default function App() {
     noticeTimer.current = setTimeout(() => setNotice(''), 2000)
   }
 
-  const create = async (status = columns[0]?.id, content = '') => {
+  const create = async (status = columns[0]?.id, content = '', group_id: string | null = null) => {
     try {
-      const note = await api.create({ status, content })
+      const note = await api.create({ status, content, group_id })
       setNotes((ns) => {
         const at = ns.findIndex((n) => !n.is_pinned)
         const copy = [...ns]
@@ -377,8 +463,10 @@ export default function App() {
         return copy
       })
       if (!content) setFocusId(note.id)
-    } catch {
-      flash('新建失败')
+      return true
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : '新建失败，请重试')
+      return false
     }
   }
 
@@ -457,13 +545,15 @@ export default function App() {
     const undo = () => {
       setNotes(before.filter((n) => !pendingDeletes.current.has(n.id)))
       for (const n of before) {
-        if (ids.includes(n.id)) api.update(n.id, pickState(n)).catch(() => {})
+        if (ids.includes(n.id)) send(n.id, pickState(n))
       }
     }
     toast(label, undo)
   }
 
   const undoLabel = (b: NotePatch) => {
+    if (b.group_id) return '已移至' + (groups.find((group) => group.id === b.group_id)?.name ?? '分组')
+    if (b.group_id === null && !b.status) return '已移出分组'
     if (b.status) return '已移至' + (columns.find((c) => c.id === b.status)?.name ?? '')
     if (b.in_progress !== undefined) return b.in_progress ? '已标记进行中' : '已取消进行中'
     if (b.is_pinned !== undefined) return b.is_pinned ? '已置顶' : '已取消置顶'
@@ -476,7 +566,7 @@ export default function App() {
     let optimistic = body
     if (body.status && body.status !== notesRef.current.find((n) => n.id === id)?.status) {
       const completed = columns.find((c) => c.id === body.status)?.color === 'green'
-      optimistic = { ...body, ...(completed ? { in_progress: false, is_pinned: false } : {}) }
+      optimistic = { ...body, group_id: body.group_id ?? null, ...(completed ? { in_progress: false, is_pinned: false } : {}) }
     }
     const apply = () => {
       setNotes((ns) => {
@@ -551,6 +641,55 @@ export default function App() {
   const addColumn = async (name: string) => {
     setAdding(false)
     api.addColumn(name).then((col) => setColumns((cs) => [...cs, col]), () => flash('新建列失败'))
+  }
+
+  const addGroup = async (column: Column, name: string) => {
+    try {
+      const group = await api.addGroup(column.id, name)
+      setGroups((items) => [...items, group])
+      return true
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '新建分组失败')
+      return false
+    }
+  }
+
+  const renameGroup = async (group: NoteGroup, name: string) => {
+    try {
+      const updated = await api.renameGroup(group.id, name)
+      setGroups((items) => items.map((item) => item.id === group.id ? updated : item))
+    } catch { toast('重命名失败，请重试') }
+  }
+
+  const removeGroup = async (group: NoteGroup) => {
+    try {
+      await api.removeGroup(group.id)
+      for (const [id, pending] of queued.current) if (pending.group_id === group.id) queued.current.set(id, { ...pending, group_id: null })
+      for (const note of notesRef.current) {
+        if (note.group_id === group.id && inFlight.current.has(note.id)) {
+          queued.current.set(note.id, { ...queued.current.get(note.id), group_id: null })
+        }
+      }
+      setGroups((items) => items.filter((item) => item.id !== group.id))
+      setNotes((items) => items.map((note) => note.group_id === group.id ? { ...note, group_id: null } : note))
+      for (const pending of pendingDeletes.current.values()) if (pending.note.group_id === group.id) pending.note = { ...pending.note, group_id: null }
+      setPendingNotes([...pendingDeletes.current.entries()].map(([id, item]) => ({ id, ...item })))
+      toast(`已删除“${group.name}”，便签已移回栏目`)
+    } catch { toast('删除分组失败，请重试') }
+  }
+
+  const collapsed = q ? searchClosedGroups : closedGroups
+  const setGroupsClosed = (ids: string[], close: boolean) => {
+    const update = q ? setSearchClosedGroups : setClosedGroups
+    update((current) => {
+      const next = new Set(current)
+      for (const id of ids) {
+        if (close) next.add(id)
+        else next.delete(id)
+      }
+      if (!q && user) try { localStorage.setItem(`closed-groups:${user.id}`, JSON.stringify([...next])) } catch {}
+      return next
+    })
   }
 
   const removeColumn = async (col: Column) => {
@@ -668,6 +807,8 @@ export default function App() {
     setNotes([])
     setColumns([])
     setTags([])
+    setGroups([])
+    setClosedGroups(new Set())
     setSaveStates({})
     setPhase('login')
     loggingOut.current = false
@@ -700,7 +841,7 @@ export default function App() {
 
   const idsIn = (ns: Note[], c: string) => ns.filter((n) => columnOf(n) === c).map((n) => n.id)
 
-  const dropIn = (column: Column) => (e: DragEvent<HTMLElement>) => {
+  const dropIn = (column: Column, groupId?: string | null) => (e: DragEvent<HTMLElement>) => {
     if (e.dataTransfer.getData(COLUMN_MIME) || !dragNote) return
     const id = dragNote.id
     const ns = notesRef.current
@@ -709,6 +850,7 @@ export default function App() {
     const from = columnOf(dragged)
     const to = columnOf({ status: column.id } as Note)
     if (!dropTarget || dropTarget.col !== to) return
+    const group = column.color === 'green' ? null : groupId === undefined ? dropTarget.group : groupId
     const src = idsIn(ns, from).filter((x) => x !== id)
     const dst = (from === to ? src : idsIn(ns, to)).filter((x) => x !== id)
     dst.splice(dropTarget.target === undefined ? dst.length : dst.indexOf(dropTarget.target) + (dropTarget.before ? 0 : 1), 0, id)
@@ -717,12 +859,13 @@ export default function App() {
     const done = new Set<string>()
     const place = (x: number) => {
       const note = byId.get(x)!
-      if (x !== id || from === to) return note
+      if (x !== id) return note
       const completed = columns.find((c) => c.id === to)?.color === 'green'
       return {
         ...note,
         status: to,
-        completed_at: completed ? new Date().toISOString() : null,
+        group_id: group,
+        completed_at: from === to ? note.completed_at : completed ? new Date().toISOString() : null,
         is_pinned: completed ? false : note.is_pinned,
         in_progress: completed ? false : note.in_progress,
       }
@@ -742,16 +885,17 @@ export default function App() {
     ghostState.active = false
     flushSync(() => setNotes(moved))
     flipCards(before, drop)
+    if (from !== to || (dragged.group_id ?? null) !== group) send(id, { status: to, group_id: group })
     if (from !== to) {
-      api.update(id, { status: to }).catch(() => flash('移动失败'))
       api.reorderNotes(src).catch(() => {})
     }
     api.reorderNotes(dst).catch(() => flash('排序失败'))
+    endDragNote()
   }
 
-  const setTarget = (col: string, target?: number, before = true) => {
-    if (!dropTarget || dropTarget.col !== col || dropTarget.target !== target || dropTarget.before !== before) {
-      setDropTarget({ col, target, before })
+  const setTarget = (col: string, target?: number, before = true, group: string | null = null) => {
+    if (!dropTarget || dropTarget.col !== col || dropTarget.group !== group || dropTarget.target !== target || dropTarget.before !== before) {
+      setDropTarget({ col, target, before, group })
     }
   }
 
@@ -765,13 +909,14 @@ export default function App() {
         e.preventDefault()
         e.stopPropagation()
         const rect = e.currentTarget.getBoundingClientRect()
-        setTarget(colId, note.id, e.clientY < rect.top + rect.height / 2)
+        setTarget(colId, note.id, e.clientY < rect.top + rect.height / 2, note.group_id ?? null)
       }}
     >
       <NoteCard
         note={note}
         columns={columns}
         tags={tags}
+        groups={groups}
         saveState={saveStates[note.id]}
         autoFocus={focusId === note.id}
         boardDrag={canDrag}
@@ -791,22 +936,30 @@ export default function App() {
     </div>
   )
 
-  const q = query.trim().toLowerCase()
-  const matchCount = q ? notes.filter((n) => n.content.toLowerCase().includes(q)).length : 0
-  const byColumn = (id: string) => notes.filter((n) => columnOf(n) === id && (!q || n.content.toLowerCase().includes(q)))
+  const matchCount = q ? board.reduce((sum, view) => sum + view.count, 0) : 0
+  const normalColumn = board.find((view) => view.column.id === tab) ?? board[0]
+  const hasResults = (view: ColumnView) => view.count > 0 || view.groups.length > 0
+  const searchColumn = board.find((view) => view.column.id === searchTab)
+  const suggestedColumn = normalColumn && hasResults(normalColumn) ? normalColumn : board.find(hasResults)
+  const activeColumn = q ? searchColumn ?? suggestedColumn ?? normalColumn : normalColumn
 
-  const renderColumns = (list: Column[]) =>
-    list.map((col) => (
-      <BoardColumn
+  const renderColumn = (view: ColumnView) => {
+    const { column: col, count } = view
+    const ids = view.groups.map(({ group }) => group.id)
+    const allClosed = ids.every((id) => collapsed.has(id))
+    return (
+        <BoardColumn
           key={col.id}
           column={col}
-          count={byColumn(col.id).length}
-          placeholder={byColumn(col.id).length === 0 && pendingIn(col.id).length === 0}
-          removable={columns.length > 1 && notes.every((n) => columnOf(n) !== col.id)}
+          count={count}
+          placeholder={!q && !hasResults(view) && !pendingIn(col.id).length}
+          removable={!q && columns.length > 1 && !count}
           draggable={canDrag}
           dragging={dragCol === col.id}
+          highlightGap={highlightedArea?.col === col.id && highlightedArea.group === null}
           onHoverColumn={(after) => dragCol && moveColumn(dragCol, col.id, after)}
           onHoverGap={() => dragNote && setTarget(col.id)}
+          onLeaveColumn={() => setDropTarget((current) => current?.col === col.id ? null : current)}
           onDragColumn={(id) => {
             setDragCol(id)
             if (id === null) api.reorderColumns(columns.map((c) => c.id)).catch(() => flash('调整失败'))
@@ -819,27 +972,49 @@ export default function App() {
           done={col.color === 'green'}
           hideHeader={mobile}
           onAdd={(text) => create(col.id, text)}
+          onAddGroup={(name) => addGroup(col, name)}
+          allGroupsClosed={ids.length > 1 ? allClosed : undefined}
+          onToggleGroups={() => setGroupsClosed(ids, !allClosed)}
         >
-          {cardsIn(col.id)}
+          {q && !hasResults(view) && <p className="py-6 text-center text-xs text-gray-400">本列无匹配结果</p>}
+          {cardsIn(view)}
         </BoardColumn>
-    ))
+    )
+  }
 
   const pendingIn = (colId: string) =>
     pendingNotes.filter((p) => columnOf(p.note) === colId)
 
-  const cardsIn = (colId: string) => {
-    const notes = byColumn(colId)
+  const cardsIn = ({ column, groups: customGroups, ungrouped: notes, hasGroups }: ColumnView) => {
+    const colId = column.id
     const renderNote = card(colId)
-    const column = columns.find((c) => c.id === colId)
-    const completed = column?.color === 'green'
-    const dayAccent = COLORS[column?.color ?? 'yellow'].hex
+    const completed = column.color === 'green'
+    const dayAccent = COLORS[column.color].hex
     const currentDay = new Date(today)
-    const groups = groupNotesByDay(notes, completed, currentDay)
-    const history = completed ? groups.filter((group) => group.date < currentDay) : []
-    const current = groups.filter((group) => !completed || group.date >= currentDay)
+    const days = groupNotesByDay(notes, completed, currentDay)
+    const history = completed ? days.filter((group) => group.date < currentDay) : []
+    const current = days.filter((group) => !completed || group.date >= currentDay)
     const isOpen = (key: string) => q ? !searchClosedDays.has(key) : expandedDays.has(key)
     const setDays = q ? setSearchClosedDays : setExpandedDays
     const items = [
+      ...customGroups.map(({ group, notes: groupedNotes }) => (
+          <TaskGroup key={group.id} group={group} count={groupedNotes.length} open={!collapsed.has(group.id)} dragging={!!dragNote}
+            highlighted={highlightedArea?.col === colId && highlightedArea.group === group.id}
+            onToggle={() => setGroupsClosed([group.id], !collapsed.has(group.id))} onHover={() => setTarget(colId, undefined, true, group.id)} onDrop={dropIn(column, group.id)}
+            onAdd={(text) => create(colId, text, group.id)} onRename={(name) => renameGroup(group, name)} onRemove={() => removeGroup(group)}>
+            {groupedNotes.map(renderNote)}
+          </TaskGroup>
+      )),
+      ...(hasGroups && (notes.length || dragNote) ? [
+        <div key="ungrouped" className="flex min-h-8 items-center justify-between rounded px-1 text-[11px] text-gray-400" onDragOver={(event) => {
+          if (!dragNote) return
+          event.preventDefault()
+          event.stopPropagation()
+          setTarget(colId)
+        }} onDrop={(event) => { event.stopPropagation(); event.preventDefault(); dropIn(column, null)(event) }}>
+          <span>未分组</span><span>{notes.length} 项</span>
+        </div>,
+      ] : []),
       ...current.map((group) => (
         <section key={group.key} className={`day-section ${group.key === today ? 'day-today' : ''}`} style={{ ['--day-accent' as string]: dayAccent }}>
           <h2 className="day-section-heading">
@@ -919,7 +1094,7 @@ export default function App() {
           <Search size={14} className="shrink-0" />
           <input
             value={query}
-            placeholder="搜索…"
+            placeholder="搜索便签或分组…"
             className="w-full min-w-0 bg-transparent text-base text-gray-100 outline-none placeholder:text-gray-500"
             onChange={(e) => setQuery(e.target.value)}
             onFocus={() => setMobileSearch(true)}
@@ -928,7 +1103,7 @@ export default function App() {
           {query && (
             <>
               <span className="shrink-0 text-xs tabular-nums text-gray-400">{matchCount} 条</span>
-              <button className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full hover:bg-white/10 hover:text-white" onClick={() => setQuery('')}>
+              <button aria-label="清除搜索" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full hover:bg-white/10 hover:text-white" onClick={() => setQuery('')}>
                 <X size={13} />
               </button>
             </>
@@ -949,7 +1124,7 @@ export default function App() {
           <input
             ref={searchRef}
             value={query}
-            placeholder={searchFocus ? '搜索便签内容…' : '搜索… （/ 或 Ctrl+K）'}
+            placeholder={searchFocus ? '搜索便签或分组…' : '搜索… （/ 或 Ctrl+K）'}
             className="w-full min-w-0 bg-transparent text-sm text-gray-100 outline-none placeholder:text-gray-500"
             onChange={(e) => setQuery(e.target.value)}
             onFocus={() => setSearchFocus(true)}
@@ -964,7 +1139,7 @@ export default function App() {
           {query ? (
             <span className="flex shrink-0 items-center gap-1.5 text-xs">
               <span className="tabular-nums text-gray-400">{matchCount} 条</span>
-              <button type="button" className="rounded-full p-0.5 hover:bg-white/10 hover:text-white" onClick={() => (setQuery(''), searchRef.current?.focus())}>
+              <button type="button" aria-label="清除搜索" className="rounded-full p-0.5 hover:bg-white/10 hover:text-white" onClick={() => (setQuery(''), searchRef.current?.focus())}>
                 <X size={12} />
               </button>
             </span>
@@ -1048,26 +1223,27 @@ export default function App() {
           </div>
         ) : mobile ? (
           <div className="flex flex-col gap-3">
-            <div className="flex w-full gap-1 rounded-xl bg-white/60 p-1">
-              {columns.map((c) => (
+            <div className="flex w-full gap-1 overflow-x-auto rounded-xl bg-white/60 p-1">
+              {board.map(({ column: c, count }) => (
                 <button
                   key={c.id}
-                  className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs ${
-                    (tab ?? columns[0].id) === c.id ? 'bg-gray-800 text-white' : 'text-gray-500'
+                  aria-pressed={activeColumn.column.id === c.id}
+                  className={`flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-2 text-xs ${
+                    activeColumn.column.id === c.id ? 'bg-gray-800 text-white' : 'text-gray-500'
                   }`}
-                  onClick={() => setTab(c.id)}
+                  onClick={() => q ? setSearchTab(c.id) : setTab(c.id)}
                 >
                   <span className="h-2 w-2 rounded-full" style={{ backgroundColor: COLORS[c.color].hex }} />
                   {c.name}
-                  <span className="opacity-50">{byColumn(c.id).length}</span>
+                  <span className="opacity-50">{count}</span>
                 </button>
               ))}
             </div>
-            {renderColumns(columns.filter((c) => c.id === (tab ?? columns[0].id)))}
+            {renderColumn(activeColumn)}
           </div>
         ) : (
           <div className="flex h-full items-start gap-5">
-            {renderColumns(columns)}
+            {board.map(renderColumn)}
               {adding && (
               <form
                 onSubmit={(e) => {
@@ -1101,7 +1277,13 @@ export default function App() {
       </main>
 
       <button
-        onClick={() => create(mobile ? (tab ?? columns[0]?.id) : undefined)}
+        onClick={() => {
+          if (q) {
+            setTab(activeColumn?.column.id)
+            setQuery('')
+          }
+          void create(activeColumn?.column.id)
+        }}
         aria-label="新建便签"
         className="fixed bottom-[calc(env(safe-area-inset-bottom)+1.25rem)] right-5 z-10 flex h-14 w-14 items-center justify-center rounded-full bg-amber-400 text-amber-900 shadow-lg shadow-amber-500/30 transition hover:bg-amber-300 active:scale-95 md:hidden"
       >
@@ -1116,7 +1298,8 @@ export default function App() {
       {toastState && <ToastBar key={toastState.key} msg={toastState.msg} undo={toastState.undo} onDone={() => setToastState(null)} />}
       {tagsOpen && <TagsModal tags={tags} onChange={saveTags} onClose={() => setTagsOpen(false)} />}
       {captureOpen && (
-        <QuickCapture columns={columns} onClose={() => setCaptureOpen(false)} onSubmit={(text, status) => create(status, text)} />
+        <QuickCapture columns={columns} groups={groups} initialColumn={mobile ? activeColumn?.column.id : undefined}
+          onClose={() => setCaptureOpen(false)} onSubmit={create} />
       )}
     </div>
   )
