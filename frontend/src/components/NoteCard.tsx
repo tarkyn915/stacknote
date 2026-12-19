@@ -1,9 +1,14 @@
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpToLine,
   Check,
+  ChevronDown,
   ChevronLeft,
   Clock,
   Copy,
   CornerUpRight,
+  GripVertical,
   MoreHorizontal,
   Palette,
   Pencil,
@@ -12,10 +17,11 @@ import {
   Tag as TagIcon,
   Trash2,
 } from 'lucide-react'
-import { flushSync } from 'react-dom'
-import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react'
+import { createPortal, flushSync } from 'react-dom'
+import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { convertTaskAtCaret, placeCaretAtEnd, toHtml, toText } from '../lib/editor'
 import { startGhost } from '../lib/ghost'
+import { startTouchDrag } from '../lib/touchDrag'
 import { useCanHover } from '../lib/useCanHover'
 import { formatRange, formatSpan, formatTime, fullTime, parseTime, toLocalInput } from '../lib/time'
 import { copyText, toast, uploadImage } from '../lib/toast'
@@ -29,6 +35,7 @@ interface Props {
   saveState?: SaveState
   autoFocus?: boolean
   boardDrag?: boolean
+  touchDrag?: boolean
   muted?: boolean
   done?: boolean
   onToggleDone: (id: number) => void
@@ -36,10 +43,13 @@ interface Props {
   onManageTags: () => void
   onPatch: (id: number, patch: NotePatch) => void
   onContent: (id: number, content: string) => void
+  onMove?: (id: number, to: string, groupId: string | null, target?: number, before?: boolean) => void
+  allNotes?: Note[]
   onDragNote: (id: number | null) => void
 }
 
 type Menu = null | 'main' | 'tag' | 'time' | 'move' | 'color'
+type MoveTarget = { column: Column; group: NoteGroup | null }
 
 const STATUS_TEXT: Record<SaveState, string> = {
   dirty: '',
@@ -52,7 +62,7 @@ const FOLD_LINES = 5
 
 const Item = ({ icon, children, onClick, danger, active }: { icon: ReactNode; children: ReactNode; onClick: () => void; danger?: boolean; active?: boolean }) => (
   <button
-    className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-gray-100 ${danger ? 'text-red-500' : ''} ${active ? 'font-medium' : ''}`}
+    className={`note-menu-item flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-gray-100 ${danger ? 'text-red-500' : ''} ${active ? 'font-medium' : ''}`}
     onClick={onClick}
   >
     <span className={danger ? 'text-red-500' : 'text-gray-400'}>{icon}</span>
@@ -60,11 +70,18 @@ const Item = ({ icon, children, onClick, danger, active }: { icon: ReactNode; ch
   </button>
 )
 
-export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocus, boardDrag, muted, done, onToggleDone, onDelete, onManageTags, onPatch, onContent, onDragNote }: Props) {
+const LONG_PRESS_MS = 260
+const MOVE_TOLERANCE = 10
+
+export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocus, boardDrag, touchDrag, muted, done, onToggleDone, onDelete, onManageTags, onPatch, onContent, onMove, allNotes = [], onDragNote }: Props) {
   const canHover = useCanHover()
   const editorRef = useRef<HTMLDivElement>(null)
   const dragOk = useRef(false)
+  const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pressPoint = useRef({ x: 0, y: 0 })
+  const pressTarget = useRef<HTMLElement | null>(null)
   const [menu, setMenu] = useState<Menu>(null)
+  const [moveTarget, setMoveTarget] = useState<MoveTarget | null>(null)
   const [dragging, setDragging] = useState(false)
   const [focused, setFocused] = useState(false)
   const [editing, setEditing] = useState(!!autoFocus)
@@ -203,9 +220,49 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
     placeCaretAtEnd(editorRef.current!)
   }
 
+  const clearPress = () => {
+    if (pressTimer.current !== null) {
+      clearTimeout(pressTimer.current)
+      pressTimer.current = null
+    }
+    pressTarget.current = null
+  }
+
+  const beginLongPress = () => {
+    pressTimer.current = null
+    const el = pressTarget.current
+    if (!el) return
+    // Dragging across columns targets the tab strip, so bring it back on screen before the drag starts.
+    if (window.scrollY > 0) {
+      window.scrollTo(0, 0)
+    }
+    if (!startTouchDrag(el, { clientX: pressPoint.current.x, clientY: pressPoint.current.y } as PointerEvent, () => {
+      setDragging(false)
+      onDragNote(null)
+    })) return
+    setDragging(true)
+    onDragNote(note.id)
+  }
+
+  const handlePointerDown = (e: ReactPointerEvent<HTMLElement>) => {
+    if (!touchDrag || e.pointerType === 'mouse' || e.button !== 0) return
+    const target = e.target as HTMLElement
+    if (target.closest('button, input, select, a, .editor')) return
+    clearPress()
+    pressPoint.current = { x: e.clientX, y: e.clientY }
+    // React clears e.currentTarget after dispatch, so the timer must read a saved reference.
+    pressTarget.current = e.currentTarget
+    pressTimer.current = setTimeout(beginLongPress, LONG_PRESS_MS)
+  }
+
+  const handlePointerMove = (e: ReactPointerEvent<HTMLElement>) => {
+    if (pressTimer.current === null) return
+    if (Math.hypot(e.clientX - pressPoint.current.x, e.clientY - pressPoint.current.y) > MOVE_TOLERANCE) clearPress()
+  }
+
   const panel = (title: string, children: ReactNode) => (
     <>
-      <button className="flex w-full items-center gap-1 px-2 py-1.5 text-left text-gray-400 hover:text-gray-700" onClick={() => setMenu('main')}>
+      <button className="note-menu-item flex w-full items-center gap-1 px-2 py-1.5 text-left text-gray-400 hover:text-gray-700" onClick={() => setMenu('main')}>
         <ChevronLeft size={13} />
         {title}
       </button>
@@ -214,11 +271,58 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
   )
 
   const choice = (label: string, selected: boolean, onClick: () => void, dot?: string) => (
-    <button className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-gray-100 ${selected ? 'font-medium' : ''}`} onClick={onClick}>
+    <button className={`note-menu-item flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-gray-100 ${selected ? 'font-medium' : ''}`} onClick={onClick}>
       {dot !== undefined && <span className="h-2.5 w-2.5 rounded-full ring-1 ring-black/10" style={{ backgroundColor: dot }} />}
       {label}
     </button>
   )
+
+  const closeMenu = () => {
+    setMenu(null)
+    setMoveTarget(null)
+  }
+
+  const moveTo = (column: Column, group: NoteGroup | null, target?: number, before?: boolean) => {
+    if (column.id === note.status && (group?.id ?? null) === (note.group_id ?? null) && target === undefined) return closeMenu()
+    onMove?.(note.id, column.id, group?.id ?? null, target, before)
+    closeMenu()
+  }
+
+  const notesIn = (target: MoveTarget) =>
+    allNotes.filter(
+      (n) => n.id !== note.id && n.status === target.column.id && (target.column.color === 'green' || (n.group_id ?? null) === (target.group?.id ?? null)),
+    )
+
+  const positionPicker = (target: MoveTarget) => {
+    const candidates = notesIn(target)
+    const anchor = candidates.find((n) => !n.is_pinned)
+    return (
+      <div className="move-position ml-4 border-l-2 border-gray-100 pl-2">
+        <button className="note-menu-item flex w-full items-center gap-2 rounded px-2 py-2 text-left text-gray-500 hover:bg-gray-100" onClick={() => moveTo(target.column, target.group, anchor?.id, anchor ? true : undefined)}>
+          <ArrowUpToLine size={14} />
+          放到最前
+        </button>
+        {candidates.length > 0 && (
+          <div className="move-panel max-h-[32dvh] overflow-y-auto">
+            {candidates.map((candidate) => (
+              <div key={candidate.id} className="flex items-center rounded hover:bg-gray-100">
+                <span className="min-w-0 flex-1 truncate px-2 py-2 text-gray-600">{candidate.content || '（空白）'}</span>
+                <button className="move-arrow" aria-label={`放到 ${candidate.content || '此便签'} 之前`} onClick={() => moveTo(target.column, target.group, candidate.id, true)}>
+                  <ArrowUp size={15} />
+                </button>
+                <button className="move-arrow" aria-label={`放到 ${candidate.content || '此便签'} 之后`} onClick={() => moveTo(target.column, target.group, candidate.id, false)}>
+                  <ArrowDown size={15} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  const isExpanded = (column: Column, group: NoteGroup | null) =>
+    moveTarget?.column.id === column.id && (moveTarget.group?.id ?? null) === (group?.id ?? null)
 
   return (
     <article
@@ -233,12 +337,16 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
       } ${dragging || menu ? 'z-30' : ''} ${dragging ? 'opacity-40 cursor-grabbing' : muted ? 'opacity-80 hover:opacity-100' : ''}`}
       style={{ backgroundColor: hex, color: ink, ['--note-bg' as string]: hex }}
       onMouseLeave={canHover ? () => setMenu(null) : undefined}
+      onPointerDown={touchDrag ? handlePointerDown : undefined}
+      onPointerMove={touchDrag ? handlePointerMove : undefined}
+      onPointerUp={touchDrag ? clearPress : undefined}
+      onPointerCancel={touchDrag ? clearPress : undefined}
       onMouseDown={(e) => {
         dragOk.current = !(e.target as HTMLElement).closest('button, input, select, a') && (editing || !(e.target as HTMLElement).closest('.editor'))
       }}
     >
-      {menu && <div className="fixed inset-0 z-[5]" onClick={() => setMenu(null)} />}
-      {menu && !canHover && <div className="fixed inset-0 z-[60] bg-black/40" onClick={() => setMenu(null)} />}
+      {menu && <div className="fixed inset-0 z-[5]" onClick={closeMenu} />}
+      {menu && !canHover && createPortal(<div className="fixed inset-0 z-[60] bg-black/40" onClick={closeMenu} />, document.body)}
 
       <button
         title={done ? '标记为未完成' : '标记为已完成'}
@@ -251,7 +359,8 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
         {done && <Check size={11} strokeWidth={3} />}
       </button>
 
-      <div data-handle title={boardDrag ? '拖动到其他列' : undefined} className={`absolute inset-x-0 top-0 z-10 h-8 ${boardDrag && !dragging ? 'cursor-grab' : ''}`}>
+      <div data-handle title={boardDrag ? '拖动到其他列' : touchDrag ? '长按拖动' : undefined} className={`absolute inset-x-0 top-0 z-10 h-8 ${boardDrag && !dragging ? 'cursor-grab' : ''} touch-drag-handle`}>
+        {touchDrag && <GripVertical size={14} className="grip-hint pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 opacity-35" />}
         <div className="pointer-events-none absolute left-8 top-2 flex items-center gap-1 text-[10px] leading-none">
           {note.in_progress && (
             <span className="flex items-center gap-1 rounded-full bg-sky-500 px-2 py-0.5 font-medium text-white">
@@ -277,112 +386,160 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
             <MoreHorizontal size={16} />
           </button>
 
-          {menu && (
-            <div
-            className={
-              canHover
-                ? 'absolute right-0 top-full mt-1 z-30 w-44 rounded-xl bg-white p-1.5 text-xs text-gray-700 shadow-xl ring-1 ring-black/5'
-                : 'fixed inset-x-3 bottom-[calc(env(safe-area-inset-bottom)+12px)] z-[70] rounded-2xl bg-white p-2 text-sm text-gray-700 shadow-2xl ring-1 ring-black/5'
-            }
-          >
-            {menu === 'main' && (
-              <>
-                <Item icon={<Pencil size={13} />} onClick={startEdit}>
-                  编辑
-                </Item>
-                <Item
-                  icon={<Play size={13} />}
-                  active={note.in_progress}
-                  onClick={() => {
-                    onPatch(note.id, { in_progress: !note.in_progress, is_pinned: !note.in_progress ? true : note.is_pinned })
-                    setMenu(null)
-                  }}
-                >
-                  {note.in_progress ? '取消进行中' : '标记进行中'}
-                </Item>
-                <Item icon={<TagIcon size={13} />} onClick={() => setMenu('tag')}>
-                  标签
-                </Item>
-                <Item icon={<Clock size={13} />} onClick={() => setMenu('time')}>
-                  时间
-                </Item>
-                <Item icon={<CornerUpRight size={13} />} onClick={() => setMenu('move')}>
-                  移至…
-                </Item>
-                <Item icon={<Palette size={13} />} onClick={() => setMenu('color')}>
-                  颜色
-                </Item>
-                <div className="my-1 border-t border-gray-100" />
-                <Item icon={<Trash2 size={13} />} danger onClick={() => onDelete(note.id)}>
-                  删除
-                </Item>
-              </>
-            )}
-
-            {menu === 'tag' &&
-              panel('标签', (
+          {menu && (() => {
+            const sheet = (
+              <div
+                className={
+                canHover
+                  ? 'absolute right-0 top-full mt-1 z-30 w-44 rounded-xl bg-white p-1.5 text-xs text-gray-700 shadow-xl ring-1 ring-black/5'
+                  : 'touch-sheet fixed inset-x-0 bottom-0 z-[70] rounded-t-2xl bg-white px-2 pb-[calc(env(safe-area-inset-bottom)+8px)] pt-1 text-sm text-gray-700 shadow-2xl'
+                }
+              >
+                {!canHover && <div className="move-sheet-handle" />}
+              {menu === 'main' && (
                 <>
-                  {[...tags, null].map((t) =>
-                    choice(t?.name ?? '无标签', note.tag === (t?.id ?? null), () => (onPatch(note.id, { tag: t?.id ?? null }), setMenu(null)), t ? COLORS[t.color].hex : undefined),
-                  )}
-                  <button className="w-full px-2 py-1.5 text-left text-gray-400 hover:text-gray-700" onClick={() => (setMenu(null), onManageTags())}>
-                    管理标签…
-                  </button>
+                  <Item icon={<Pencil size={13} />} onClick={startEdit}>
+                    编辑
+                  </Item>
+                  <Item
+                    icon={<Play size={13} />}
+                    active={note.in_progress}
+                    onClick={() => {
+                      onPatch(note.id, { in_progress: !note.in_progress, is_pinned: !note.in_progress ? true : note.is_pinned })
+                      closeMenu()
+                    }}
+                  >
+                    {note.in_progress ? '取消进行中' : '标记进行中'}
+                  </Item>
+                  <Item icon={<TagIcon size={13} />} onClick={() => setMenu('tag')}>
+                    标签
+                  </Item>
+                  <Item icon={<Clock size={13} />} onClick={() => setMenu('time')}>
+                    时间
+                  </Item>
+                  <Item icon={<CornerUpRight size={13} />} onClick={() => setMenu('move')}>
+                    移至…
+                  </Item>
+                  <Item icon={<Palette size={13} />} onClick={() => setMenu('color')}>
+                    颜色
+                  </Item>
+                  <div className="my-1 border-t border-gray-100" />
+                  <Item icon={<Trash2 size={13} />} danger onClick={() => onDelete(note.id)}>
+                    删除
+                  </Item>
                 </>
-              ))}
+              )}
 
-            {menu === 'move' && panel('移至', <div className="max-h-[50dvh] overflow-y-auto">{columns.map((c) => (
-              <div key={c.id}>
-                {choice(c.name, c.id === note.status && !note.group_id, () => (onPatch(note.id, { status: c.id, group_id: null }), setMenu(null)))}
-                {c.color !== 'green' && groups.filter((group) => group.column_id === c.id).map((group) => (
-                  <div key={group.id} className="pl-3">{choice(`↳ ${group.name}`, note.status === c.id && note.group_id === group.id, () => (onPatch(note.id, { status: c.id, group_id: group.id }), setMenu(null)))}</div>
+              {menu === 'tag' &&
+                panel('标签', (
+                  <>
+                    {[...tags, null].map((t) =>
+                      choice(t?.name ?? '无标签', note.tag === (t?.id ?? null), () => (onPatch(note.id, { tag: t?.id ?? null }), closeMenu()), t ? COLORS[t.color].hex : undefined),
+                    )}
+                    <button className="w-full px-2 py-1.5 text-left text-gray-400 hover:text-gray-700" onClick={() => (closeMenu(), onManageTags())}>
+                      管理标签…
+                    </button>
+                  </>
+                ))}
+
+              {menu === 'move' && (
+                <div className="move-sheet">
+                  <div className="flex items-center justify-between px-2 pb-1 pt-2">
+                    <span className="text-xs font-medium text-gray-400">移至</span>
+                    <button className="note-menu-item flex items-center gap-1 rounded px-2 py-1 text-xs text-gray-400 hover:text-gray-700" onClick={closeMenu}>
+                      取消
+                    </button>
+                  </div>
+                  <div className="move-panel max-h-[56dvh] overflow-y-auto">
+                    {columns.map((c) => (
+                      <div key={c.id}>
+                        <div className="flex items-center">
+                          <button className="note-menu-item flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-2 text-left hover:bg-gray-100" onClick={() => moveTo(c, null)}>
+                            <span className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/10" style={{ backgroundColor: COLORS[c.color].hex }} />
+                            <span className="truncate">{c.name}</span>
+                            {c.id === note.status && !note.group_id && <Check size={13} className="ml-auto shrink-0 text-gray-400" />}
+                          </button>
+                          <button
+                            className={`move-arrow ${isExpanded(c, null) ? 'rotate-180 text-gray-700' : ''}`}
+                            aria-label={`选择在 ${c.name} 中的位置`}
+                            aria-expanded={isExpanded(c, null)}
+                            onClick={() => setMoveTarget(isExpanded(c, null) ? null : { column: c, group: null })}
+                          >
+                            <ChevronDown size={15} />
+                          </button>
+                        </div>
+                        {isExpanded(c, null) && positionPicker({ column: c, group: null })}
+                        {c.color !== 'green' &&
+                          groups.filter((group) => group.column_id === c.id).map((group) => (
+                            <div key={group.id}>
+                              <div className="flex items-center pl-4">
+                                <button className="note-menu-item flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-2 text-left hover:bg-gray-100" onClick={() => moveTo(c, group)}>
+                                  <span className="truncate text-gray-600">{group.name}</span>
+                                  {note.status === c.id && note.group_id === group.id && <Check size={13} className="ml-auto shrink-0 text-gray-400" />}
+                                </button>
+                                <button
+                                  className={`move-arrow ${isExpanded(c, group) ? 'rotate-180 text-gray-700' : ''}`}
+                                  aria-label={`选择在 ${group.name} 中的位置`}
+                                  aria-expanded={isExpanded(c, group)}
+                                  onClick={() => setMoveTarget(isExpanded(c, group) ? null : { column: c, group })}
+                                >
+                                  <ChevronDown size={15} />
+                                </button>
+                              </div>
+                              {isExpanded(c, group) && positionPicker({ column: c, group })}
+                            </div>
+                          ))}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {menu === 'color' &&
+                panel('颜色', (
+                  <div className="flex flex-wrap gap-1.5 px-2 py-1.5">
+                    <button
+                      title="跟随列"
+                      className={`h-5 w-5 rounded-full bg-gradient-to-br from-amber-400 via-sky-300 to-emerald-500 ring-1 ring-black/10 ${note.color === 'auto' ? 'ring-2 ring-gray-700' : ''}`}
+                      onClick={() => (onPatch(note.id, { color: 'auto' }), closeMenu())}
+                    />
+                    {COLOR_LIST.map((c) => (
+                      <button
+                        key={c}
+                        className={`h-5 w-5 rounded-full ring-1 ring-black/10 ${c === note.color ? 'ring-2 ring-gray-700' : ''}`}
+                        style={{ backgroundColor: COLORS[c].hex }}
+                        onClick={() => (onPatch(note.id, { color: c }), closeMenu())}
+                      />
+                    ))}
+                  </div>
+                ))}
+
+              {menu === 'time' &&
+                panel('时间', (
+                  <div className="flex flex-col gap-1.5 px-2 py-1.5 text-[11px] text-gray-600">
+                    {(['start_at', 'scheduled_at'] as const).map((key) => (
+                      <label key={key} className="flex items-center justify-between gap-2">
+                        <span>{key === 'start_at' ? '开始' : '截止'}</span>
+                        <input
+                          key={note[key] ?? 'none'}
+                          type="datetime-local"
+                          defaultValue={note[key] ? toLocalInput(note[key]) : ''}
+                          className="rounded border-0 bg-gray-50 px-1 py-0.5 text-[11px] text-gray-700 outline-none ring-1 ring-gray-200 focus:ring-amber-400"
+                          onChange={(e) => e.target.value && onPatch(note.id, { [key]: new Date(e.target.value).toISOString() })}
+                        />
+                      </label>
+                    ))}
+                    {range && (
+                      <button className="self-end text-gray-400 hover:text-red-500" onClick={() => (onPatch(note.id, { start_at: null, scheduled_at: null }), closeMenu())}>
+                        清除时间
+                      </button>
+                    )}
+                  </div>
                 ))}
               </div>
-            ))}</div>)}
-
-            {menu === 'color' &&
-              panel('颜色', (
-                <div className="flex flex-wrap gap-1.5 px-2 py-1.5">
-                  <button
-                    title="跟随列"
-                    className={`h-5 w-5 rounded-full bg-gradient-to-br from-amber-400 via-sky-300 to-emerald-500 ring-1 ring-black/10 ${note.color === 'auto' ? 'ring-2 ring-gray-700' : ''}`}
-                    onClick={() => (onPatch(note.id, { color: 'auto' }), setMenu(null))}
-                  />
-                  {COLOR_LIST.map((c) => (
-                    <button
-                      key={c}
-                      className={`h-5 w-5 rounded-full ring-1 ring-black/10 ${c === note.color ? 'ring-2 ring-gray-700' : ''}`}
-                      style={{ backgroundColor: COLORS[c].hex }}
-                      onClick={() => (onPatch(note.id, { color: c }), setMenu(null))}
-                    />
-                  ))}
-                </div>
-              ))}
-
-            {menu === 'time' &&
-              panel('时间', (
-                <div className="flex flex-col gap-1.5 px-2 py-1.5 text-[11px] text-gray-600">
-                  {(['start_at', 'scheduled_at'] as const).map((key) => (
-                    <label key={key} className="flex items-center justify-between gap-2">
-                      <span>{key === 'start_at' ? '开始' : '截止'}</span>
-                      <input
-                        key={note[key] ?? 'none'}
-                        type="datetime-local"
-                        defaultValue={note[key] ? toLocalInput(note[key]) : ''}
-                        className="rounded border-0 bg-gray-50 px-1 py-0.5 text-[11px] text-gray-700 outline-none ring-1 ring-gray-200 focus:ring-amber-400"
-                        onChange={(e) => e.target.value && onPatch(note.id, { [key]: new Date(e.target.value).toISOString() })}
-                      />
-                    </label>
-                  ))}
-                  {range && (
-                    <button className="self-end text-gray-400 hover:text-red-500" onClick={() => (onPatch(note.id, { start_at: null, scheduled_at: null }), setMenu(null))}>
-                      清除时间
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
+            )
+            return canHover ? sheet : createPortal(sheet, document.body)
+          })()}
         </div>
       </div>
 

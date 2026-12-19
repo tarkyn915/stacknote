@@ -519,18 +519,43 @@
   .group-submit {
     @apply h-8 rounded-md px-2 text-xs font-medium text-amber-700 hover:bg-amber-400/10 disabled:opacity-40;
   }
+  .move-arrow {
+    @apply flex h-9 w-9 shrink-0 items-center justify-center rounded text-gray-400 transition-colors hover:bg-black/5 hover:text-gray-700;
+  }
+  .move-sheet {
+    @apply flex flex-col;
+  }
+  .move-sheet-handle {
+    @apply mx-auto mb-1 mt-0 h-1 w-9 shrink-0 rounded-full bg-gray-200;
+  }
+  .touch-sheet {
+    animation: sheet-in 0.22s cubic-bezier(0.2, 0.9, 0.3, 1);
+  }
+  .touch-drag-handle {
+    /* Must be in effect before pointerdown: the compositor decides scroll eligibility up front. */
+    touch-action: none;
+  }
   @media (hover: none), (pointer: coarse) {
     .group-drag-hint {
       display: none;
     }
     .group-tool-btn,
     .group-icon-btn,
-    .group-submit {
+    .group-submit,
+    .move-arrow {
       height: 40px;
     }
-    .group-icon-btn {
+    .group-icon-btn,
+    .move-arrow {
       width: 40px;
     }
+    .move-panel button,
+    .note-menu-item {
+      min-height: 44px;
+    }
+  .move-arrow {
+    min-height: 44px;
+  }
   }
 
   .drag-ghost {
@@ -593,6 +618,12 @@
   from {
     opacity: 0;
     transform: scaleX(0.6) translateY(-8px);
+  }
+}
+
+@keyframes sheet-in {
+  from {
+    transform: translateY(100%);
   }
 }
 

@@ -65,7 +65,14 @@ export function startGhost(e: ReactDragEvent<HTMLElement>, el: HTMLElement, maxD
   raf = requestAnimationFrame(tick)
 }
 
-export const ghostState = { x: 0, y: 0, tilt: 0, active: false }
+const ghostState = { x: 0, y: 0, tilt: 0, active: false }
+
+// Reports where the desktop ghost landed and clears the pending drop so it is only animated once.
+export const consumeGhostDrop = () => {
+  if (!ghostState.active) return null
+  ghostState.active = false
+  return { x: ghostState.x, y: ghostState.y, tilt: ghostState.tilt }
+}
 
 export function endGhost(e?: Event) {
   document.removeEventListener('dragover', follow, true)

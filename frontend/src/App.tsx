@@ -16,7 +16,8 @@ import { api, ApiError, getKey, setKey } from './lib/api'
 import { boardColumns, type ColumnView } from './lib/board'
 import { groupNotesByDay } from './lib/noteDays'
 import { flipCards, snapshotCards } from './lib/flip'
-import { ghostState } from './lib/ghost'
+import { consumeGhostDrop } from './lib/ghost'
+import { consumeTouchDrop } from './lib/touchDrag'
 import { subscribeToast, toast } from './lib/toast'
 import { formatStackDay } from './lib/time'
 import { useCanHover } from './lib/useCanHover'
@@ -114,6 +115,8 @@ export default function App() {
   const [adding, setAdding] = useState(false)
   const [dragCol, setDragCol] = useState<string | null>(null)
   const [dragNote, setDragNote] = useState<{ id: number; from: string } | null>(null)
+  const tabHoverTimer = useRef<ReturnType<typeof setTimeout>>()
+  const tabHoverColumn = useRef<string | null>(null)
   const [dropTarget, setDropTarget] = useState<{ col: string; group: string | null; target?: number; before: boolean } | null>(null)
   const highlightedArea = dragNote && dropTarget?.target === undefined ? dropTarget : null
   const endDragNote = useCallback(() => {
@@ -125,6 +128,7 @@ export default function App() {
     window.addEventListener('dragend', clear, true)
     return () => window.removeEventListener('dragend', clear, true)
   }, [endDragNote])
+  useEffect(() => () => clearTimeout(tabHoverTimer.current), [])
   const [archiveOpen, setArchiveOpen] = useState(false)
   const [captureOpen, setCaptureOpen] = useState(false)
   const [query, setQueryValue] = useState('')
@@ -841,19 +845,15 @@ export default function App() {
 
   const idsIn = (ns: Note[], c: string) => ns.filter((n) => columnOf(n) === c).map((n) => n.id)
 
-  const dropIn = (column: Column, groupId?: string | null) => (e: DragEvent<HTMLElement>) => {
-    if (e.dataTransfer.getData(COLUMN_MIME) || !dragNote) return
-    const id = dragNote.id
+  const placeNote = (id: number, to: string, group: string | null, target?: number, before = true) => {
     const ns = notesRef.current
     const dragged = ns.find((n) => n.id === id)
-    if (!dragged) return endDragNote()
+    if (!dragged) return
     const from = columnOf(dragged)
-    const to = columnOf({ status: column.id } as Note)
-    if (!dropTarget || dropTarget.col !== to) return
-    const group = column.color === 'green' ? null : groupId === undefined ? dropTarget.group : groupId
     const src = idsIn(ns, from).filter((x) => x !== id)
     const dst = (from === to ? src : idsIn(ns, to)).filter((x) => x !== id)
-    dst.splice(dropTarget.target === undefined ? dst.length : dst.indexOf(dropTarget.target) + (dropTarget.before ? 0 : 1), 0, id)
+    if (target !== undefined && !dst.includes(target)) return
+    dst.splice(target === undefined ? dst.length : dst.indexOf(target) + (before ? 0 : 1), 0, id)
     const seqs: Record<string, number[]> = from === to ? { [to]: dst } : { [from]: src, [to]: dst }
     const byId = new Map(ns.map((n) => [n.id, n]))
     const done = new Set<string>()
@@ -880,17 +880,37 @@ export default function App() {
     for (const col of Object.keys(seqs)) {
       if (!done.has(col)) moved.push(...seqs[col].map(place))
     }
-    const before = snapshotCards()
-    const drop = ghostState.active ? { id, x: ghostState.x, y: ghostState.y, tilt: ghostState.tilt } : null
-    ghostState.active = false
+    const beforeCards = snapshotCards()
+    const drop = consumeGhostDrop() ?? consumeTouchDrop()
     flushSync(() => setNotes(moved))
-    flipCards(before, drop)
+    flipCards(beforeCards, drop ? { id, ...drop } : null)
     if (from !== to || (dragged.group_id ?? null) !== group) send(id, { status: to, group_id: group })
     if (from !== to) {
       api.reorderNotes(src).catch(() => {})
     }
     api.reorderNotes(dst).catch(() => flash('排序失败'))
+  }
+
+  const dropIn = (column: Column, groupId?: string | null) => (e: DragEvent<HTMLElement>) => {
+    if (e.dataTransfer.getData(COLUMN_MIME) || !dragNote) return
+    const id = dragNote.id
+    const to = columnOf({ status: column.id } as Note)
+    if (!dropTarget || dropTarget.col !== to) return endDragNote()
+    const group = column.color === 'green' ? null : groupId === undefined ? dropTarget.group : groupId
+    placeNote(id, to, group, dropTarget.target, dropTarget.before)
     endDragNote()
+  }
+
+  const moveNote = (id: number, to: string, groupId: string | null, target?: number, before?: boolean) => {
+    const dragged = notesRef.current.find((n) => n.id === id)
+    if (!dragged) return
+    const group = columns.find((c) => c.id === to)?.color === 'green' ? null : groupId
+    const label = group
+      ? '已移至' + (groups.find((g) => g.id === group)?.name ?? '分组')
+      : columnOf(dragged) !== to
+        ? '已移至' + (columns.find((c) => c.id === to)?.name ?? '')
+        : '已移动'
+    withUndo(label, [id], () => placeNote(id, to, group, target, before))
   }
 
   const setTarget = (col: string, target?: number, before = true, group: string | null = null) => {
@@ -920,6 +940,7 @@ export default function App() {
         saveState={saveStates[note.id]}
         autoFocus={focusId === note.id}
         boardDrag={canDrag}
+        touchDrag={!canDrag}
         muted={columns.find((c) => c.id === colId)?.color === 'green'}
         done={columns.find((c) => c.id === colId)?.color === 'green'}
         onToggleDone={toggleDone}
@@ -927,6 +948,8 @@ export default function App() {
         onManageTags={() => setTagsOpen(true)}
         onPatch={patch}
         onContent={onContent}
+        onMove={moveNote}
+        allNotes={notes}
         onDragNote={(id) => {
           const n = notesRef.current.find((x) => x.id === id)
           if (n) setDragNote({ id: n.id, from: columnOf(n) })
@@ -992,8 +1015,8 @@ export default function App() {
     const dayAccent = COLORS[column.color].hex
     const currentDay = new Date(today)
     const days = groupNotesByDay(notes, completed, currentDay)
-    const history = completed ? days.filter((group) => group.date < currentDay) : []
-    const current = days.filter((group) => !completed || group.date >= currentDay)
+    const history = completed ? days : []
+    const current = completed ? [] : days
     const isOpen = (key: string) => q ? !searchClosedDays.has(key) : expandedDays.has(key)
     const setDays = q ? setSearchClosedDays : setExpandedDays
     const items = [
@@ -1075,7 +1098,7 @@ export default function App() {
   }
 
   return (
-    <div className="notes-board flex min-h-screen w-full flex-col overflow-x-hidden bg-gray-100 md:h-screen md:overflow-hidden">
+    <div className="notes-board flex min-h-dvh w-full flex-col overflow-x-hidden bg-gray-100 md:h-dvh md:overflow-hidden">
       <header className="relative flex shrink-0 items-center gap-2 px-4 py-3 pt-[max(env(safe-area-inset-top),0.75rem)] md:justify-between md:gap-4 md:px-5">
         <h1 className="flex items-center gap-2 text-xs font-medium tracking-normal text-gray-400 max-md:hidden">
           <svg viewBox="0 0 20 20" className="h-4 w-4" aria-hidden="true">
@@ -1214,7 +1237,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className={`min-h-0 flex-1 px-4 pb-4 ${mobile ? '' : 'overflow-x-auto overflow-y-hidden'}`}>
+      <main className={`min-h-0 flex-1 px-4 pb-[max(env(safe-area-inset-bottom),1rem)] ${mobile ? '' : 'overflow-x-auto overflow-y-hidden'}`}>
         <div className={`mx-auto h-full w-full max-w-[1600px] ${mobile ? 'min-w-0' : ''}`}>
         {columns.length === 0 ? (
           <div className="flex flex-col items-center gap-5 pt-[18vh] text-gray-400">
@@ -1228,10 +1251,34 @@ export default function App() {
                 <button
                   key={c.id}
                   aria-pressed={activeColumn.column.id === c.id}
-                  className={`flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-2 text-xs ${
+                  className={`flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-2 text-xs transition-colors ${
                     activeColumn.column.id === c.id ? 'bg-gray-800 text-white' : 'text-gray-500'
                   }`}
                   onClick={() => q ? setSearchTab(c.id) : setTab(c.id)}
+                  onDragOver={(e) => {
+                    if (!dragNote) return
+                    e.preventDefault()
+                    setTarget(c.id)
+                    if (tabHoverColumn.current === c.id) return
+                    clearTimeout(tabHoverTimer.current)
+                    tabHoverColumn.current = c.id
+                    tabHoverTimer.current = setTimeout(() => {
+                      if (q) setSearchTab(c.id)
+                      else setTab(c.id)
+                    }, 450)
+                  }}
+                  onDragLeave={() => {
+                    if (tabHoverColumn.current !== c.id) return
+                    clearTimeout(tabHoverTimer.current)
+                    tabHoverColumn.current = null
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    clearTimeout(tabHoverTimer.current)
+                    tabHoverColumn.current = null
+                    dropIn(c)(e)
+                  }}
                 >
                   <span className="h-2 w-2 rounded-full" style={{ backgroundColor: COLORS[c.color].hex }} />
                   {c.name}
