@@ -6,62 +6,18 @@
 
 ## Docker 部署
 
-镜像 `tarkyn915/stacknote` 由 GitHub Actions 在 `main` 分支更新时自动构建并推送到 Docker Hub，VPS 上不需要源码，只需一个 `docker-compose.yml`。
-
-### 首次部署
-
-在装有 Docker Engine 和 Compose 的 VPS 上：
+镜像 `tarkyn915/stacknote` 在 Docker Hub 上，`main` 每次推送后自动构建。VPS 上只需要 `docker-compose.yml` 和 `.env`：
 
 ```bash
 mkdir -p /opt/stacknote && cd /opt/stacknote
 curl -fsSLO https://raw.githubusercontent.com/tarkyn915/stacknote/main/docker-compose.yml
-nano .env   # 内容见下
-docker compose pull
-docker compose up -d --wait
-```
-
-`.env` 只有一项必填：
-
-```ini
-INITIAL_ADMIN_PASSWORD='换成你的密码'
-```
-
-密码 6-128 位，必须写在单引号内，避免密码中的 `$` 被 Compose 展开；密码含单引号时用 `\'` 转义。其余项都有默认值，不需要写：`INITIAL_ADMIN_USERNAME` 默认 `admin`，`BIND_ADDRESS`/`PORT` 默认 `127.0.0.1:3000`，`NOTES_IMAGE` 默认 `tarkyn915/stacknote:latest`。初始管理员只在数据库没有账号时创建；已有账号时不会覆盖用户名或密码。真实密码只保存在 VPS 的 `.env` 中，不要提交到仓库。
-
-`docker compose up -d --wait` 会等容器健康检查通过后才返回；如果卡住，用 `docker compose logs notes` 看启动日志。
-
-### 日常更新
-
-`main` 有新提交后，Actions 自动发布新镜像（约 5 分钟），在 Actions 页面看到成功后，VPS 上执行：
-
-```bash
+echo "INITIAL_ADMIN_PASSWORD='your-password'" > .env
 docker compose pull && docker compose up -d --wait
 ```
 
-数据保存在 `notes-data` 卷里，更新只是换容器，不会丢；期间只有几秒钟无法访问。
+`.env` 里把 `INITIAL_ADMIN_PASSWORD` 改成 6-128 位的密码（只在首次启动创建管理员时用）。其余配置都有默认值，端口默认 `127.0.0.1:3000`，要改就按需加 `BIND_ADDRESS` / `PORT`。
 
-想固定在某个版本、或新版本有问题需要回滚时，在 `.env` 里指定提交标签（每次发布都会同时打 `sha-<短哈希>` 标签，可在 [Docker Hub 标签页](https://hub.docker.com/r/tarkyn915/stacknote/tags) 或 Actions 运行记录里找到）：
-
-```ini
-NOTES_IMAGE=tarkyn915/stacknote:sha-a4b1a1f
-```
-
-然后 `docker compose up -d`。删掉这一行即恢复跟随最新版。
-
-### 本地构建（可选）
-
-想在自己机器上改代码并构建镜像调试，而不是拉 Docker Hub：
-
-```bash
-git clone https://github.com/tarkyn915/stacknote.git && cd stacknote
-echo "INITIAL_ADMIN_PASSWORD='change-me'" > .env
-echo "NOTES_IMAGE=stacknote:local" >> .env
-docker compose up -d --build
-```
-
-默认服务只绑定 VPS 本机 `127.0.0.1:3000`。配置好下面的 Nginx HTTPS 反向代理后，直接打开自己的 HTTPS 域名，用初始管理员账号登录，无需 SSH 隧道。
-
-登录后可在「账号设置」修改密码，在「用户管理」创建账号。公开注册默认关闭；通过「用户管理 → 开放注册」可随时开启或关闭，设置会保存并在重启后保留。修改密码后可清空 `.env` 中的初始密码。
+更新：`docker compose pull && docker compose up -d --wait`。回滚：`.env` 里加 `NOTES_IMAGE=tarkyn915/stacknote:sha-xxxxxxx`（标签见 [Docker Hub](https://hub.docker.com/r/tarkyn915/stacknote/tags)），删掉即恢复最新。
 
 ## Nginx HTTPS 反向代理
 
