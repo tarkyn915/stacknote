@@ -69,7 +69,7 @@ export function BoardColumn({
   return (
     <section
       ref={ref}
-      className={`board-column flex ${hideHeader ? 'h-auto' : 'h-full min-h-0'} min-w-[220px] flex-1 flex-col rounded-xl p-2.5 transition-[opacity,background-color] duration-200 ${highlightGap ? 'bg-amber-400/10' : 'bg-white/60'} ${
+      className={`board-column flex h-full min-h-0 min-w-[220px] flex-1 flex-col rounded-xl p-2.5 transition-[opacity,background-color] duration-200 ${highlightGap ? 'bg-amber-400/10' : 'bg-white/60'} ${
         dragging ? 'opacity-40' : ''
       }`}
       onDragOver={(e) => {
@@ -209,7 +209,7 @@ export function BoardColumn({
             )}
           </div>
       ))}
-      <div className={`flex min-h-24 flex-1 flex-col gap-3 px-0.5 pb-0.5 ${hideHeader ? 'overflow-visible' : 'board-scroll min-h-0 overflow-y-auto'}`}>
+      <div className="flex min-h-24 flex-1 flex-col gap-3 px-0.5 pb-0.5 board-scroll min-h-0 overflow-y-auto">
         {adding && (
           <form
             className="flex items-center gap-2 rounded-lg bg-white px-3 py-2 text-sm shadow-sm ring-1 ring-amber-400"

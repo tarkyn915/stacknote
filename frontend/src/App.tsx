@@ -1104,7 +1104,7 @@ export default function App() {
   }
 
   return (
-    <div className="notes-board flex min-h-dvh w-full flex-col overflow-x-hidden bg-gray-100 md:h-dvh md:overflow-hidden">
+    <div className="notes-board flex h-dvh w-full flex-col overflow-hidden bg-gray-100">
       <header className="relative flex shrink-0 items-center gap-2 px-4 py-3 pt-[max(env(safe-area-inset-top),0.75rem)] md:justify-between md:gap-4 md:px-5">
         <h1 className="flex items-center gap-2 text-xs font-medium tracking-normal text-gray-400 max-md:hidden">
           <svg viewBox="0 0 20 20" className="h-4 w-4" aria-hidden="true">
@@ -1243,7 +1243,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className={`min-h-0 flex-1 px-4 pb-[max(env(safe-area-inset-bottom),1rem)] ${mobile ? '' : 'overflow-x-auto overflow-y-hidden'}`}>
+      <main className={`min-h-0 flex-1 overflow-y-hidden px-4 pb-[max(env(safe-area-inset-bottom),1rem)] ${mobile ? 'overflow-x-hidden' : 'overflow-x-auto'}`}>
         <div className={`mx-auto h-full w-full max-w-[1600px] ${mobile ? 'min-w-0' : ''}`}>
         {columns.length === 0 ? (
           <div className="flex flex-col items-center gap-5 pt-[18vh] text-gray-400">
@@ -1251,8 +1251,8 @@ export default function App() {
             <p className="text-sm">还没有便签</p>
           </div>
         ) : mobile ? (
-          <div className="flex flex-col gap-3">
-            <div className="flex w-full gap-1 overflow-x-auto rounded-xl bg-white/60 p-1">
+          <div className="flex h-full min-h-0 flex-col gap-3">
+            <div className="flex w-full shrink-0 gap-1 overflow-x-auto rounded-xl bg-white/60 p-1">
               {board.map(({ column: c, count }) => (
                 <button
                   key={c.id}

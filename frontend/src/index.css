@@ -8,11 +8,13 @@
     -webkit-tap-highlight-color: transparent;
     color-scheme: only light;
     background-color: var(--app-background, #f3f4f6);
+    overscroll-behavior-y: none;
   }
   body {
     @apply overflow-x-hidden antialiased;
     min-height: 100dvh;
     background-color: var(--app-background, #f3f4f6);
+    overscroll-behavior-y: none;
   }
   #root {
     @apply overflow-x-hidden;
@@ -217,6 +219,7 @@
   .board-scroll {
     scrollbar-width: thin;
     scrollbar-color: rgba(63, 63, 70, 0.16) transparent;
+    overscroll-behavior: contain;
   }
   .board-scroll::-webkit-scrollbar {
     width: 4px;
@@ -647,6 +650,11 @@
   }
   .note [data-handle] {
     height: 2.75rem;
+  }
+  .card-actions {
+    right: 0.5rem;
+    top: 0.5rem;
+    gap: 0.25rem;
   }
   .editor,
   .editor[data-placeholder]:not(:focus)::before {

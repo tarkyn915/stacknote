@@ -360,7 +360,7 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
       </button>
 
       <div data-handle title={boardDrag ? '拖动到其他列' : touchDrag ? '长按拖动' : undefined} className={`absolute inset-x-0 top-0 z-10 h-8 ${boardDrag && !dragging ? 'cursor-grab' : ''} touch-drag-handle`}>
-        {touchDrag && <GripVertical size={14} className="grip-hint pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 opacity-35" />}
+        {touchDrag && <GripVertical size={14} className="grip-hint pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 opacity-35" />}
         <div className="pointer-events-none absolute left-8 top-2 flex items-center gap-1 text-[10px] leading-none">
           {note.in_progress && (
             <span className="flex items-center gap-1 rounded-full bg-sky-500 px-2 py-0.5 font-medium text-white">
@@ -371,7 +371,7 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
           {tag && <span className="rounded-full bg-black/15 px-2 py-0.5">{tag.name}</span>}
         </div>
 
-        <div className="absolute right-1.5 top-1.5 flex items-center gap-0.5">
+        <div className="card-actions absolute right-1.5 top-1.5 flex items-center gap-0.5">
           <button className="tb-btn" title="复制全文" onClick={() => void copyText(note.content)}>
             <Copy size={15} />
           </button>
