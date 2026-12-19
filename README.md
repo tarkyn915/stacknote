@@ -6,24 +6,55 @@
 
 ## Docker 部署
 
-镜像由 GitHub Actions 在 `main` 分支更新时自动构建并推送到 Docker Hub（`tarkyn915/stacknote`）。在装有 Docker Engine 和 Compose 的 VPS 上，只需三份文件：`docker-compose.yml`、`.env.example` 和（可选的）`deploy/`，然后运行：
+镜像 `tarkyn915/stacknote` 由 GitHub Actions 在 `main` 分支更新时自动构建并推送到 Docker Hub，无需在 VPS 上编译。只需要 `docker-compose.yml` 和 `.env` 两个文件（可以直接从仓库下载，或 `git clone` 整个仓库）。
+
+### 首次部署
+
+在装有 Docker Engine 和 Compose 的 VPS 上：
 
 ```bash
+mkdir -p /opt/stacknote && cd /opt/stacknote
+curl -fsSLO https://raw.githubusercontent.com/tarkyn915/stacknote/main/docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/tarkyn915/stacknote/main/.env.example
 cp .env.example .env
-nano .env
+nano .env   # 填写 INITIAL_ADMIN_PASSWORD
 docker compose pull
+docker compose up -d --wait
+```
+
+`docker compose up -d --wait` 会等容器健康检查通过后才返回；如果卡住，用 `docker compose logs notes` 看启动日志。
+
+`.env` 中需要关注的只有初始管理员密码（6-128 位），写在 `INITIAL_ADMIN_PASSWORD=''` 的单引号内，避免密码中的 `$` 被 Compose 展开；密码含单引号时用 `\'` 转义。`INITIAL_ADMIN_USERNAME` 默认是 `admin`。初始管理员只在数据库没有账号时创建；已有账号时不会覆盖用户名或密码。真实密码只保存在 VPS 的 `.env` 中，不要提交到仓库。
+
+### 日常更新
+
+`main` 有新提交后，Actions 自动发布新镜像（约 5 分钟），在 Actions 页面看到成功后，VPS 上执行：
+
+```bash
+docker compose pull && docker compose up -d --wait
+```
+
+数据保存在 `notes-data` 卷里，更新只是换容器，不会丢；期间只有几秒钟无法访问。
+
+想固定在某个版本、或新版本有问题需要回滚时，在 `.env` 里指定提交标签（每次发布都会同时打 `sha-<短哈希>` 标签，可在 [Docker Hub 标签页](https://hub.docker.com/r/tarkyn915/stacknote/tags) 或 Actions 运行记录里找到）：
+
+```bash
+# .env 中写：NOTES_IMAGE=tarkyn915/stacknote:sha-a4b1a1f
 docker compose up -d
 ```
 
-之后更新只需在 VPS 上执行：
+改回 `NOTES_IMAGE=tarkyn915/stacknote:latest` 即恢复跟随最新版。
+
+### 本地构建（可选）
+
+想在自己机器上改代码并构建镜像调试，而不是拉 Docker Hub：
 
 ```bash
-docker compose pull && docker compose up -d
+git clone https://github.com/tarkyn915/stacknote.git && cd stacknote
+cp .env.example .env
+sed -i 's|^NOTES_IMAGE=.*|NOTES_IMAGE=stacknote:local|' .env
+docker compose up -d --build
 ```
-
-数据保存在 `notes-data` 卷里，更新不会丢；`docker compose down` 不会删除卷，但**不要执行 `docker compose down -v`**。回滚时在 `.env` 中把 `NOTES_IMAGE` 改成某个具体标签（如 `tarkyn915/stacknote:sha-1a2b3c4`），再 `docker compose up -d`。想在本机改代码调试时，把 `NOTES_IMAGE` 设为本地镜像名并配合 `docker compose up -d --build`。
-
-首次启动前，在 `.env` 中的 `INITIAL_ADMIN_PASSWORD=''` 单引号内填写密码（6-128 位），避免密码中的 `$` 被 Compose 展开；密码含单引号时用 `\'` 转义。`INITIAL_ADMIN_USERNAME` 默认是 `admin`。初始管理员只在数据库没有账号时创建；已有账号时不会覆盖用户名或密码。真实密码只保存在 VPS 的 `.env` 中。
 
 默认服务只绑定 VPS 本机 `127.0.0.1:3000`。配置好下面的 Nginx HTTPS 反向代理后，直接打开自己的 HTTPS 域名，用初始管理员账号登录，无需 SSH 隧道。
 
