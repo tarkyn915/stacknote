@@ -6,7 +6,7 @@
 
 ## Docker 部署
 
-镜像 `tarkyn915/stacknote` 由 GitHub Actions 在 `main` 分支更新时自动构建并推送到 Docker Hub，无需在 VPS 上编译。只需要 `docker-compose.yml` 和 `.env` 两个文件（可以直接从仓库下载，或 `git clone` 整个仓库）。
+镜像 `tarkyn915/stacknote` 由 GitHub Actions 在 `main` 分支更新时自动构建并推送到 Docker Hub，VPS 上不需要源码，只需一个 `docker-compose.yml`。
 
 ### 首次部署
 
@@ -15,16 +15,20 @@
 ```bash
 mkdir -p /opt/stacknote && cd /opt/stacknote
 curl -fsSLO https://raw.githubusercontent.com/tarkyn915/stacknote/main/docker-compose.yml
-curl -fsSLO https://raw.githubusercontent.com/tarkyn915/stacknote/main/.env.example
-cp .env.example .env
-nano .env   # 填写 INITIAL_ADMIN_PASSWORD
+nano .env   # 内容见下
 docker compose pull
 docker compose up -d --wait
 ```
 
-`docker compose up -d --wait` 会等容器健康检查通过后才返回；如果卡住，用 `docker compose logs notes` 看启动日志。
+`.env` 只有一项必填：
 
-`.env` 中需要关注的只有初始管理员密码（6-128 位），写在 `INITIAL_ADMIN_PASSWORD=''` 的单引号内，避免密码中的 `$` 被 Compose 展开；密码含单引号时用 `\'` 转义。`INITIAL_ADMIN_USERNAME` 默认是 `admin`。初始管理员只在数据库没有账号时创建；已有账号时不会覆盖用户名或密码。真实密码只保存在 VPS 的 `.env` 中，不要提交到仓库。
+```ini
+INITIAL_ADMIN_PASSWORD='换成你的密码'
+```
+
+密码 6-128 位，必须写在单引号内，避免密码中的 `$` 被 Compose 展开；密码含单引号时用 `\'` 转义。其余项都有默认值，不需要写：`INITIAL_ADMIN_USERNAME` 默认 `admin`，`BIND_ADDRESS`/`PORT` 默认 `127.0.0.1:3000`，`NOTES_IMAGE` 默认 `tarkyn915/stacknote:latest`。初始管理员只在数据库没有账号时创建；已有账号时不会覆盖用户名或密码。真实密码只保存在 VPS 的 `.env` 中，不要提交到仓库。
+
+`docker compose up -d --wait` 会等容器健康检查通过后才返回；如果卡住，用 `docker compose logs notes` 看启动日志。
 
 ### 日常更新
 
@@ -38,12 +42,11 @@ docker compose pull && docker compose up -d --wait
 
 想固定在某个版本、或新版本有问题需要回滚时，在 `.env` 里指定提交标签（每次发布都会同时打 `sha-<短哈希>` 标签，可在 [Docker Hub 标签页](https://hub.docker.com/r/tarkyn915/stacknote/tags) 或 Actions 运行记录里找到）：
 
-```bash
-# .env 中写：NOTES_IMAGE=tarkyn915/stacknote:sha-a4b1a1f
-docker compose up -d
+```ini
+NOTES_IMAGE=tarkyn915/stacknote:sha-a4b1a1f
 ```
 
-改回 `NOTES_IMAGE=tarkyn915/stacknote:latest` 即恢复跟随最新版。
+然后 `docker compose up -d`。删掉这一行即恢复跟随最新版。
 
 ### 本地构建（可选）
 
@@ -51,8 +54,8 @@ docker compose up -d
 
 ```bash
 git clone https://github.com/tarkyn915/stacknote.git && cd stacknote
-cp .env.example .env
-sed -i 's|^NOTES_IMAGE=.*|NOTES_IMAGE=stacknote:local|' .env
+echo "INITIAL_ADMIN_PASSWORD='change-me'" > .env
+echo "NOTES_IMAGE=stacknote:local" >> .env
 docker compose up -d --build
 ```
 
