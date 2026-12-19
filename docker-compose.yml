@@ -1,7 +1,7 @@
 services:
   notes:
     build: .
-    image: sticky-notes
+    image: ${NOTES_IMAGE:-tarkyn915/stacknote:latest}
     container_name: sticky-notes
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-3000}:3000"

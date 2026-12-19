@@ -226,12 +226,18 @@ export default function App() {
   useEffect(() => {
     const media = matchMedia('(prefers-color-scheme: dark)')
     const apply = () => {
-      document.documentElement.dataset.theme = preferences.theme === 'system' ? (media.matches ? 'dark' : 'light') : preferences.theme
+      const theme = preferences.theme === 'system' ? (media.matches ? 'dark' : 'light') : preferences.theme
+      const background = phase === 'login' || location.pathname === '/widget' ? '#09090b' : theme === 'dark' ? '#3f3f46' : '#f3f4f6'
+      document.documentElement.dataset.theme = theme
+      document.documentElement.style.setProperty('--app-background', background)
+      document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((meta) => {
+        meta.content = background
+      })
     }
     apply()
     media.addEventListener('change', apply)
     return () => media.removeEventListener('change', apply)
-  }, [preferences.theme])
+  }, [preferences.theme, phase])
 
   const updatePreferences = (next: Preferences) => {
     setPreferences(next)

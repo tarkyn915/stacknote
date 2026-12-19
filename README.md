@@ -6,13 +6,22 @@
 
 ## Docker 部署
 
-在装有 Docker Engine 和 Compose 的 VPS 上，在项目目录运行：
+镜像由 GitHub Actions 在 `main` 分支更新时自动构建并推送到 Docker Hub（`tarkyn915/stacknote`）。在装有 Docker Engine 和 Compose 的 VPS 上，只需三份文件：`docker-compose.yml`、`.env.example` 和（可选的）`deploy/`，然后运行：
 
 ```bash
 cp .env.example .env
 nano .env
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 ```
+
+之后更新只需在 VPS 上执行：
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+数据保存在 `notes-data` 卷里，更新不会丢；`docker compose down` 不会删除卷，但**不要执行 `docker compose down -v`**。回滚时在 `.env` 中把 `NOTES_IMAGE` 改成某个具体标签（如 `tarkyn915/stacknote:sha-1a2b3c4`），再 `docker compose up -d`。想在本机改代码调试时，把 `NOTES_IMAGE` 设为本地镜像名并配合 `docker compose up -d --build`。
 
 首次启动前，在 `.env` 中的 `INITIAL_ADMIN_PASSWORD=''` 单引号内填写密码（6-128 位），避免密码中的 `$` 被 Compose 展开；密码含单引号时用 `\'` 转义。`INITIAL_ADMIN_USERNAME` 默认是 `admin`。初始管理员只在数据库没有账号时创建；已有账号时不会覆盖用户名或密码。真实密码只保存在 VPS 的 `.env` 中。
 
@@ -30,7 +39,7 @@ HTTPS 模板代理至 `127.0.0.1:3000`，并设置 `client_max_body_size 100m`�
 
 在「账号设置 → 数据备份」中导出或导入 JSON 文件。备份包含当前账号的便签、列、分组、标签、排序和图片；导入会替换当前账号数据。
 
-Docker 会将数据保存到 `notes-data` 卷。更新或重启时保留数据卷；**不要执行 `docker compose down -v`**，该命令会删除账号和数据。
+Docker 会将数据保存到 `notes-data` 卷。更新或重启时保留数据卷；**不要执行 `docker compose down -v`**，该命令会删除账号和数据。建议更新前先在界面里导出一份 JSON 备份。
 
 ## 使用
 

@@ -8,6 +8,7 @@
 - `frontend/`：React、TypeScript、Vite、Tailwind CSS、PWA；生产静态文件由后端 Express 托管。
 - `Dockerfile`：前后端多阶段构建，运行镜像只带后端生产依赖和前端产物。
 - `docker-compose.yml`：映射端口、传入初始管理员与注册选项，并把 SQLite 数据和图片挂载到 `notes-data` 卷。
+- `.github/workflows/docker-publish.yml`：`main` 分支更新（或手动触发）时，在 GitHub Actions 上多阶段构建 `linux/amd64` 与 `linux/arm64` 镜像并推送到 Docker Hub；标签为 `latest` 和 `sha-<短哈希>`。需要仓库 Secrets 中配置 `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN`。
 - `deploy/`：首次申请证书和正式 HTTPS 代理的 Nginx 配置。
 
 ## 本地开发
@@ -81,6 +82,7 @@ node --test backend/test/*.test.cjs
 ## 数据与权限约定
 
 - 看板登录后每 5 秒从服务器读取便签、列和标签，窗口获得焦点、回到前台或网络恢复时也会检查；隐藏或离线时暂停。编辑、拖动、待保存/删除期间延后读取，未完成的读取在退出或视图切换时取消，网络超时后下轮重试。API GET 禁用浏览器缓存；读取结果必须通过会话和写入版本检查后才能应用。
+- PWA 的 `theme-color` 与页面背景随浅色/深色主题更新，安全区使用相同背景；清单颜色只作为启动时的默认值。修改清单后已安装的 PWA 可能需要关闭重开，系统缓存的启动画面更新由浏览器控制。
 
 - 每条便签通过 `user_id` 隔离；读取、排序、更新、删除、导入导出都必须限定当前账号。
 - 自定义分组以 `groups:<uid>` 保存在 `meta`，`notes.group_id` 通过启动迁移补上；分组只属于一列，跨列移动默认移出原组，显式归组需验证账号和栏目。删除组同时清除活跃/归档便签的引用，删除列则将组与便签一起迁到备用列。绿色完成列按日期展示所有便签，改回待办颜色后可继续使用原分组。
@@ -98,3 +100,4 @@ node --test backend/test/*.test.cjs
 - `deploy/nginx-http.conf` 用于 ACME HTTP-01 首次签发证书；证书存在后启用 `deploy/nginx-https.conf`。域名、证书路径必须一致；配置模板及部署概览见根目录 README。
 - 备份、导入、图片上传可能传输较大的请求体。反向代理要允许 `100m` 请求体，并设置足够的读取与发送超时。
 - 更新时保留 `notes-data` 卷。禁止以 `docker compose down -v` 作为普通更新步骤。
+- 发布到 Docker Hub 由 `.github/workflows/docker-publish.yml` 完成；镜像名 `tarkyn915/stacknote`，`latest` 跟随 `main`，每次发布同时打 `sha-<短哈希>` 标签用于回滚。`docker-compose.yml` 默认用 `${NOTES_IMAGE:-tarkyn915/stacknote:latest}` 拉镜像运行，`NOTES_IMAGE` 可指向本地镜像并配合 `--build` 做本机调试。
