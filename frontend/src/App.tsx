@@ -90,7 +90,15 @@ export default function App() {
   const [tagsOpen, setTagsOpen] = useState(false)
   const [accountOpen, setAccountOpen] = useState(false)
   const [accountTab, setAccountTab] = useState<AccountTab>('account')
-  const [preferences, setPreferences] = useState<Preferences>({ theme: 'system', shortcuts: true })
+  const [preferences, setPreferences] = useState<Preferences>(() => {
+    try {
+      const saved = localStorage.getItem('app-theme')
+      if (saved === 'dark' || saved === 'light') return { theme: saved, shortcuts: true }
+    } catch {
+      // Storage can be unavailable in restricted browser sessions.
+    }
+    return { theme: 'system', shortcuts: true }
+  })
   const [user, setUser] = useState<User | null>(null)
   const [moreOpen, setMoreOpen] = useState(false)
   const [userOpen, setUserOpen] = useState(false)
@@ -230,14 +238,23 @@ export default function App() {
       const background = phase === 'login' || location.pathname === '/widget' ? '#09090b' : theme === 'dark' ? '#3f3f46' : '#f3f4f6'
       document.documentElement.dataset.theme = theme
       document.documentElement.style.setProperty('--app-background', background)
+      const colorScheme = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')
+      if (colorScheme) colorScheme.content = theme
       document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((meta) => {
         meta.content = background
       })
+      if (user) {
+        try {
+          localStorage.setItem('app-theme', preferences.theme)
+        } catch {
+          // Storage can be unavailable in restricted browser sessions.
+        }
+      }
     }
     apply()
     media.addEventListener('change', apply)
     return () => media.removeEventListener('change', apply)
-  }, [preferences.theme, phase])
+  }, [preferences.theme, phase, user])
 
   const updatePreferences = (next: Preferences) => {
     setPreferences(next)
@@ -834,11 +851,11 @@ export default function App() {
 
   if (phase === 'login') return <Login onLogin={(u) => (setUser(u), setPhase('checking'))} />
 
-  if (phase === 'checking') return <div className="min-h-screen bg-gray-100" />
+  if (phase === 'checking') return <div className="min-h-dvh h-full bg-gray-100" />
 
   if (phase === 'offline') {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-gray-100 text-gray-500">
+      <div className="flex min-h-dvh h-full flex-col items-center justify-center gap-4 bg-gray-100 text-gray-500">
         <p className="text-sm">无法连接服务器</p>
         <button onClick={() => setPhase('checking')} className="rounded bg-gray-800 px-4 py-2 text-sm text-white hover:bg-gray-700">
           重试
@@ -1104,7 +1121,7 @@ export default function App() {
   }
 
   return (
-    <div className="notes-board flex h-dvh w-full flex-col overflow-hidden bg-gray-100">
+    <div className="notes-board fixed inset-0 flex w-full flex-col overflow-hidden bg-gray-100">
       <header className="relative flex shrink-0 items-center gap-2 px-4 py-3 pt-[max(env(safe-area-inset-top),0.75rem)] md:justify-between md:gap-4 md:px-5">
         <h1 className="flex items-center gap-2 text-xs font-medium tracking-normal text-gray-400 max-md:hidden">
           <svg viewBox="0 0 20 20" className="h-4 w-4" aria-hidden="true">
@@ -1208,7 +1225,7 @@ export default function App() {
           <button
             onClick={() => setCaptureOpen(true)}
             title="新建便签（Alt + Space）"
-            className="flex h-9 items-center gap-1 rounded-full bg-amber-400 px-3 text-xs text-amber-900 shadow hover:bg-amber-300 md:py-1.5"
+            className="hidden h-9 items-center gap-1 rounded-full bg-amber-400 px-3 text-xs text-amber-900 shadow hover:bg-amber-300 md:flex md:py-1.5"
           >
             <Plus size={16} />
             <span className="max-sm:hidden">新建便签</span>
@@ -1243,7 +1260,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className={`min-h-0 flex-1 overflow-y-hidden px-4 pb-[max(env(safe-area-inset-bottom),1rem)] ${mobile ? 'overflow-x-hidden' : 'overflow-x-auto'}`}>
+      <main className={`min-h-0 flex-1 overflow-y-hidden px-4 pb-[max(calc(env(safe-area-inset-bottom)+0.5rem),1rem)] ${mobile ? 'overflow-x-hidden' : 'overflow-x-auto'}`}>
         <div className={`mx-auto h-full w-full max-w-[1600px] ${mobile ? 'min-w-0' : ''}`}>
         {columns.length === 0 ? (
           <div className="flex flex-col items-center gap-5 pt-[18vh] text-gray-400">

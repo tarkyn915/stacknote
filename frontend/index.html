@@ -4,11 +4,27 @@
     <meta charset="UTF-8" />
     <meta name="darkreader-lock" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#f3f4f6" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#3f3f46" media="(prefers-color-scheme: dark)" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <script>
+      (() => {
+        try {
+          const saved = localStorage.getItem('app-theme')
+          const dark = saved === 'dark' || (saved !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
+          const theme = dark ? 'dark' : 'light'
+          const bg = location.pathname === '/widget' ? '#09090b' : dark ? '#3f3f46' : '#f3f4f6'
+          document.documentElement.dataset.theme = theme
+          document.documentElement.style.setProperty('--app-background', bg)
+          const cs = document.querySelector('meta[name="color-scheme"]')
+          if (cs) cs.content = theme
+          document.querySelectorAll('meta[name="theme-color"]').forEach((m) => (m.content = bg))
+        } catch {}
+      })()
+    </script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <title>便利贴</title>

@@ -79,8 +79,8 @@ export const DEFAULT_TAGS: Tag[] = [
   { id: 'life', name: '生活', color: 'pink' },
 ]
 export const DEFAULT_COLUMNS: Column[] = [
-  { id: 'todo', name: '工作代办', color: 'yellow' },
-  { id: 'life', name: '日常代办', color: 'yellow' },
+  { id: 'todo', name: '工作待办', color: 'yellow' },
+  { id: 'life', name: '日常待办', color: 'yellow' },
   { id: 'done', name: '已完成', color: 'green' },
 ]
 

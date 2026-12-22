@@ -1,5 +1,5 @@
 import { ChevronDown, MoreHorizontal, Plus, X } from 'lucide-react'
-import { useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { COLUMN_MIME, type NoteGroup } from '../types'
 
 interface Props {
@@ -20,6 +20,8 @@ interface Props {
 export function TaskGroup({
   group, count, open, dragging, highlighted, onToggle, onHover, onDrop, onAdd, onRename, onRemove, children,
 }: Props) {
+  const id = useId()
+  const [transition, setTransition] = useState({ open, present: open, settled: open })
   const [menu, setMenu] = useState<'above' | 'below' | null>(null)
   const menuButton = useRef<HTMLButtonElement>(null)
   const [editing, setEditing] = useState(false)
@@ -28,6 +30,16 @@ export function TaskGroup({
   const [text, setText] = useState('')
   const [saving, setSaving] = useState(false)
   const input = useRef<HTMLInputElement>(null)
+
+  if (transition.open !== open) {
+    setTransition({ open, present: open || transition.present, settled: false })
+  }
+
+  useEffect(() => {
+    if (transition.settled === open && transition.present === open) return
+    const timer = setTimeout(() => setTransition({ open, present: open, settled: open }), 240)
+    return () => clearTimeout(timer)
+  }, [open, transition.present, transition.settled])
 
   const startAdding = () => {
     if (!open) onToggle()
@@ -57,6 +69,7 @@ export function TaskGroup({
   return (
     <section
       data-group-id={group.id}
+      data-open={open}
       data-over={highlighted}
       className="task-group shrink-0 rounded-xl border border-gray-200/80 bg-black/[0.025] transition-colors"
       onDragOver={(event) => {
@@ -73,7 +86,7 @@ export function TaskGroup({
       }}
     >
       <header
-        className="relative flex min-h-10 items-center gap-0.5 pl-2 pr-1"
+        className="relative flex min-h-10 items-center gap-0.5 px-1"
         onKeyDown={(event) => {
           if (menu && event.key === 'Escape') {
             setMenu(null)
@@ -99,19 +112,23 @@ export function TaskGroup({
           />
         ) : (
           <button
-            aria-expanded={open} title={group.name}
-            className="flex min-h-10 min-w-0 flex-1 items-center gap-2 text-left text-sm font-medium text-gray-700"
+            type="button"
+            aria-expanded={open}
+            aria-controls={id}
+            title={group.name}
+            className="flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-lg px-1 text-left text-sm font-medium text-gray-700 outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70"
             onClick={onToggle}
           >
-            <ChevronDown size={15} className={`shrink-0 text-gray-500 motion-safe:transition-transform ${open ? '' : '-rotate-90'}`} />
+            <ChevronDown size={15} className="task-group-chevron shrink-0 text-gray-500" />
             <span className="truncate">{group.name}</span>
             <span className="shrink-0 rounded-full bg-zinc-500/10 px-1.5 text-[11px] font-normal leading-5 tabular-nums text-gray-500">{count} 项</span>
           </button>
         )}
-        <button title={`在${group.name}中新建便签`} aria-label={`在${group.name}中新建便签`} className="group-icon-btn" onClick={startAdding}>
+        <button type="button" title={`在${group.name}中新建便签`} aria-label={`在${group.name}中新建便签`} className="group-icon-btn" onClick={startAdding}>
           <Plus size={16} />
         </button>
         <button
+          type="button"
           ref={menuButton} title="分组菜单" aria-label={`${group.name}分组菜单`} aria-expanded={!!menu}
           className="group-icon-btn"
           onClick={(event) => {
@@ -143,43 +160,53 @@ export function TaskGroup({
           </div>
         </>}
       </header>
-      {open && <div className="flex flex-col gap-2 px-2 pb-2">
-        {adding && (
-          <form
-            className="group-composer flex items-center gap-1 rounded-lg bg-white py-1 pl-3 pr-1 ring-1 ring-amber-400"
-            onSubmit={(event) => {
-              event.preventDefault()
-              void addNote(false)
-            }}
-            onBlur={(event) => {
-              if (!text.trim() && !event.currentTarget.contains(event.relatedTarget)) cancelAdding()
-            }}
-          >
-            <input
-              ref={input} autoFocus aria-label={`${group.name}新便签`} placeholder="回车连续添加"
-              value={text} readOnly={saving}
-              className="min-w-0 flex-1 bg-transparent text-sm text-gray-700 outline-none placeholder:text-gray-400"
-              onChange={(event) => setText(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-                if (event.key === 'Escape') cancelAdding()
-                if (event.key === 'Enter') {
-                  event.preventDefault()
-                  void addNote(true)
-                }
-              }}
-            />
-            <button type="submit" disabled={saving || !text.trim()} className="group-submit">添加</button>
-            <button type="button" disabled={saving} aria-label="取消新增便签" className="group-icon-btn" onClick={cancelAdding}><X size={15} /></button>
-          </form>
-        )}
-        {children}
-        {!count && !adding && (
-          <button className="min-h-9 rounded-lg border border-dashed border-gray-300 px-2 text-xs text-gray-500 hover:text-gray-600" onClick={startAdding}>
-            <span className="group-drag-hint">拖拽便签至此，或</span>点击添加
-          </button>
-        )}
-      </div>}
+      <div id={id} className="task-group-content" aria-hidden={!open} {...{ inert: open ? undefined : '' }}>
+        <div className={`min-h-0 ${open && transition.settled ? 'overflow-visible' : 'overflow-hidden'}`}>
+          {transition.present && (
+            <div className="flex flex-col gap-2 px-2 pb-2">
+              {adding && (
+                <form
+                  className="group-composer flex items-center gap-1 rounded-lg bg-white py-1 pl-3 pr-1 ring-1 ring-amber-400"
+                  onSubmit={(event) => {
+                    event.preventDefault()
+                    void addNote(false)
+                  }}
+                  onBlur={(event) => {
+                    if (!text.trim() && !event.currentTarget.contains(event.relatedTarget)) cancelAdding()
+                  }}
+                >
+                  <input
+                    ref={input} autoFocus aria-label={`${group.name}新便签`} placeholder="回车连续添加"
+                    value={text} readOnly={saving}
+                    className="min-w-0 flex-1 bg-transparent text-sm text-gray-700 outline-none placeholder:text-gray-400"
+                    onChange={(event) => setText(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+                      if (event.key === 'Escape') cancelAdding()
+                      if (event.key === 'Enter') {
+                        event.preventDefault()
+                        void addNote(true)
+                      }
+                    }}
+                  />
+                  <button type="submit" disabled={saving || !text.trim()} className="group-submit">添加</button>
+                  <button type="button" disabled={saving} aria-label="取消新增便签" className="group-icon-btn" onClick={cancelAdding}><X size={15} /></button>
+                </form>
+              )}
+              {children}
+              {!count && !adding && (
+                <button
+                  type="button"
+                  className="empty-placeholder min-h-9 rounded-lg border border-dashed border-gray-300 px-2 text-xs text-gray-500 transition-colors hover:border-amber-400 hover:bg-amber-400/5 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70"
+                  onClick={startAdding}
+                >
+                  <span className="group-drag-hint">拖拽便签至此，或</span>点击添加
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
     </section>
   )
 }

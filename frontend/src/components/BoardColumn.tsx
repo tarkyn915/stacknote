@@ -233,7 +233,8 @@ export function BoardColumn({
         )}
         {placeholder && !adding ? (
           <button
-            className="flex min-h-24 w-full cursor-pointer items-center justify-center rounded-lg border-2 border-dashed border-gray-300 text-xs text-gray-400 transition-colors hover:border-amber-400 hover:bg-amber-400/5 hover:text-gray-600"
+            type="button"
+            className="empty-placeholder flex min-h-24 w-full cursor-pointer items-center justify-center rounded-xl border border-dashed border-gray-300 text-xs text-gray-400 transition-colors hover:border-amber-400 hover:bg-amber-400/5 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70"
             onClick={() => setAdding(true)}
           >
             {canHover ? '拖拽至此，或点击直接新建' : '点击直接新建便签'}

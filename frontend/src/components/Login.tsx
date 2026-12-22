@@ -36,7 +36,7 @@ export function Login({ onLogin }: { onLogin: (user: User) => void }) {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-zinc-950 px-4 text-zinc-100">
+    <div className="flex min-h-dvh items-center justify-center bg-zinc-950 px-4 text-zinc-100">
       <form onSubmit={submit} className="w-full max-w-xs">
         <div className="mb-8 flex flex-col items-center gap-3">
           <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-400 text-zinc-900 shadow-lg shadow-amber-500/20">
