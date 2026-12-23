@@ -22,6 +22,13 @@ export type NotePatch = Partial<
   Pick<Note, 'content' | 'color' | 'is_pinned' | 'status' | 'group_id' | 'tag' | 'start_at' | 'scheduled_at' | 'is_archived' | 'in_progress' | 'completed_at'>
 >
 
+export interface NoteSchedule {
+  start_at: string | null
+  scheduled_at: string | null
+}
+
+export const EMPTY_SCHEDULE: NoteSchedule = { start_at: null, scheduled_at: null }
+
 export interface Column {
   id: string
   name: string
@@ -45,6 +52,29 @@ export interface User {
   username: string
   role: 'admin' | 'user'
   created_at: string
+}
+
+export type WebhookKind = 'auto' | 'bark' | 'serverchan' | 'feishu' | 'wecom' | 'dingtalk' | 'generic'
+
+export interface NotificationSettings {
+  notify_start: boolean
+  notify_end: boolean
+  lead_minutes: number
+  webhook_enabled: boolean
+  webhook_type: WebhookKind
+  webhook_url: string
+}
+
+export interface NotificationSettingsResponse {
+  settings: NotificationSettings
+  vapidPublicKey: string
+  subscriptionCount: number
+  subscriptions: { id: number; endpoint: string; user_agent: string; created_at: string }[]
+}
+
+export interface NotificationTestResult {
+  push: { total: number; sent: number; failed: number; error?: string } | null
+  webhook: { configured: boolean; ok: boolean; status?: number; error?: string } | null
 }
 
 export type SaveState = 'dirty' | 'saving' | 'saved' | 'error'

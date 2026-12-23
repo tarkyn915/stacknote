@@ -7,10 +7,13 @@ import { BackupError, createUserBackup, restoreUserBackup, validateUserBackup } 
 import { hashPassword, signJwt, verifyJwt, verifyPassword } from './auth'
 import {
   COLORS,
+  LEAD_MINUTES_OPTIONS,
+  WEBHOOK_KINDS,
   archiveColumn,
   createNote,
   clearTag,
   createUser,
+  deletePushSubscription,
   deleteUser,
   deleteNote,
   findUser,
@@ -18,10 +21,12 @@ import {
   getColumns,
   getGroups,
   getNote,
+  getNotificationSettings,
   getTags,
   getUser,
   hasUploadReference,
   listNotes,
+  listPushSubscriptions,
   listUsers,
   ownsLegacyUploads,
   ownsNotes,
@@ -31,11 +36,13 @@ import {
   rotateToken,
   saveColumns,
   saveGroups,
+  saveNotificationSettings,
   saveTags,
   setNoteOrder,
   setPassword,
   syncColumnCompletion,
   updateNote,
+  upsertPushSubscription,
   userCount,
   writeMeta,
   type Column,
@@ -43,7 +50,9 @@ import {
   type NoteGroup,
   type Tag,
   type User,
+  type WebhookKind,
 } from './db'
+import { getVapidPublicKey, isValidHttpUrl, normalizeWebhookUrl, sendTestNotification, startNotificationScheduler } from './notify'
 
 const PORT = Number(process.env.PORT) || 3000
 const STATIC_DIR = process.env.STATIC_DIR ?? path.resolve(__dirname, '..', '..', 'frontend', 'dist')
@@ -206,6 +215,86 @@ app.post('/api/me/password', (req, res) => {
 })
 app.get('/api/me/token', (req, res) => res.set('Cache-Control', 'no-store').json({ api_token: req.user.api_token }))
 app.post('/api/me/token', (req, res) => res.set('Cache-Control', 'no-store').json({ api_token: rotateToken(req.user.id) }))
+
+app.get('/api/notifications/settings', (req, res) => {
+  const subs = listPushSubscriptions(req.user.id)
+  res.set('Cache-Control', 'no-store').json({
+    settings: getNotificationSettings(req.user.id),
+    vapidPublicKey: getVapidPublicKey(),
+    subscriptionCount: subs.length,
+    subscriptions: subs.map((s) => ({ id: s.id, endpoint: s.endpoint, user_agent: s.user_agent, created_at: s.created_at })),
+  })
+})
+
+app.put('/api/notifications/settings', (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>
+  const current = getNotificationSettings(req.user.id)
+  const notify_start = typeof body.notify_start === 'boolean' ? body.notify_start : current.notify_start
+  const notify_end = typeof body.notify_end === 'boolean' ? body.notify_end : current.notify_end
+  const lead_minutes = body.lead_minutes !== undefined ? body.lead_minutes : current.lead_minutes
+  if (typeof lead_minutes !== 'number' || !(LEAD_MINUTES_OPTIONS as readonly number[]).includes(lead_minutes)) {
+    return res.status(400).json({ error: '提前提醒时间无效' })
+  }
+  const webhook_enabled = typeof body.webhook_enabled === 'boolean' ? body.webhook_enabled : current.webhook_enabled
+  const webhook_type = body.webhook_type !== undefined ? body.webhook_type : current.webhook_type
+  if (typeof webhook_type !== 'string' || !(WEBHOOK_KINDS as readonly string[]).includes(webhook_type)) {
+    return res.status(400).json({ error: '推送通道类型无效' })
+  }
+  const rawUrl = typeof body.webhook_url === 'string' ? body.webhook_url.trim() : current.webhook_url
+  const webhook_url = normalizeWebhookUrl(rawUrl, webhook_type as WebhookKind)
+  if (webhook_url && !isValidHttpUrl(webhook_url)) {
+    return res.status(400).json({ error: webhook_type === 'serverchan' ? '请填写有效的 Server酱 SendKey 或 .send 推送地址' : '推送地址必须是有效的 http(s) 链接' })
+  }
+  if (webhook_enabled && !webhook_url) {
+    return res.status(400).json({ error: '启用外部推送前请先填写推送地址' })
+  }
+  const next = {
+    notify_start,
+    notify_end,
+    lead_minutes,
+    webhook_enabled,
+    webhook_type: webhook_type as WebhookKind,
+    webhook_url,
+  }
+  saveNotificationSettings(req.user.id, next)
+  res.json({ settings: next })
+})
+
+app.post('/api/notifications/subscribe', (req, res) => {
+  const { endpoint, keys } = (req.body ?? {}) as { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown } }
+  if (
+    typeof endpoint !== 'string' || !isValidHttpUrl(endpoint) ||
+    !keys || typeof keys.p256dh !== 'string' || !keys.p256dh || keys.p256dh.length > 512 ||
+    typeof keys.auth !== 'string' || !keys.auth || keys.auth.length > 512
+  ) {
+    return res.status(400).json({ error: '推送订阅信息无效' })
+  }
+  upsertPushSubscription(req.user.id, {
+    endpoint,
+    p256dh: keys.p256dh,
+    auth: keys.auth,
+    user_agent: String(req.headers['user-agent'] ?? ''),
+  })
+  res.status(201).json({ ok: true, subscriptionCount: listPushSubscriptions(req.user.id).length })
+})
+
+app.post('/api/notifications/unsubscribe', (req, res) => {
+  const { endpoint } = (req.body ?? {}) as { endpoint?: unknown }
+  if (typeof endpoint !== 'string' || !endpoint) return res.status(400).json({ error: 'bad request' })
+  deletePushSubscription(req.user.id, endpoint)
+  res.json({ ok: true, subscriptionCount: listPushSubscriptions(req.user.id).length })
+})
+
+app.post('/api/notifications/test', async (req, res, next) => {
+  try {
+    const rawChannel = (req.body as { channel?: unknown } | undefined)?.channel
+    const channel = rawChannel === 'push' || rawChannel === 'webhook' || rawChannel === 'all' ? rawChannel : 'all'
+    const result = await sendTestNotification(req.user.id, channel)
+    res.json(result)
+  } catch (err) {
+    next(err)
+  }
+})
 
 const requireAdmin = (req: Request, res: Response, next: NextFunction) => (req.user.role === 'admin' ? next() : res.status(403).json({ error: '需要管理员权限' }))
 
@@ -453,5 +542,7 @@ app.use((err: Err, req: Request, res: Response, _next: NextFunction) => {
   res.status(status).json({ error: message })
 })
 type Err = Error & { status?: number }
+
+startNotificationScheduler()
 
 app.listen(PORT, () => console.info(`notes server listening on http://localhost:${PORT}`))

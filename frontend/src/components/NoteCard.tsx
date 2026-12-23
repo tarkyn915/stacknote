@@ -23,9 +23,10 @@ import { convertTaskAtCaret, placeCaretAtEnd, toHtml, toText } from '../lib/edit
 import { startGhost } from '../lib/ghost'
 import { startTouchDrag } from '../lib/touchDrag'
 import { useCanHover } from '../lib/useCanHover'
-import { formatRange, formatSpan, formatTime, fullTime, parseTime, toLocalInput } from '../lib/time'
+import { formatRange, formatSpan, formatTime, fullTime, parseTime } from '../lib/time'
 import { copyText, toast, uploadImage } from '../lib/toast'
 import { COLORS, COLOR_LIST, noteColors, type Column, type Note, type NoteGroup, type NotePatch, type SaveState, type Tag } from '../types'
+import { SchedulePopover } from './SchedulePicker'
 
 interface Props {
   note: Note
@@ -48,7 +49,7 @@ interface Props {
   onDragNote: (id: number | null) => void
 }
 
-type Menu = null | 'main' | 'tag' | 'time' | 'move' | 'color'
+type Menu = null | 'main' | 'tag' | 'move' | 'color'
 type MoveTarget = { column: Column; group: NoteGroup | null }
 
 const STATUS_TEXT: Record<SaveState, string> = {
@@ -81,6 +82,9 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
   const pressPoint = useRef({ x: 0, y: 0 })
   const pressTarget = useRef<HTMLElement | null>(null)
   const [menu, setMenu] = useState<Menu>(null)
+  const [scheduleAnchor, setScheduleAnchor] = useState<HTMLElement | null>(null)
+  const moreBtnRef = useRef<HTMLButtonElement>(null)
+  const timeBtnRef = useRef<HTMLButtonElement>(null)
   const [moveTarget, setMoveTarget] = useState<MoveTarget | null>(null)
   const [dragging, setDragging] = useState(false)
   const [focused, setFocused] = useState(false)
@@ -382,7 +386,7 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
           >
             <Pin size={15} fill={note.is_pinned ? 'currentColor' : 'none'} className={note.is_pinned ? '' : '-rotate-45'} />
           </button>
-          <button className="tb-btn" title="更多" data-open={!!menu} onClick={() => setMenu((m) => (m ? null : 'main'))}>
+          <button ref={moreBtnRef} className="tb-btn" title="更多" data-open={!!menu} onClick={() => setMenu((m) => (m ? null : 'main'))}>
             <MoreHorizontal size={16} />
           </button>
 
@@ -414,7 +418,7 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
                   <Item icon={<TagIcon size={13} />} onClick={() => setMenu('tag')}>
                     标签
                   </Item>
-                  <Item icon={<Clock size={13} />} onClick={() => setMenu('time')}>
+                  <Item icon={<Clock size={13} />} onClick={() => (closeMenu(), setScheduleAnchor(moreBtnRef.current))}>
                     时间
                   </Item>
                   <Item icon={<CornerUpRight size={13} />} onClick={() => setMenu('move')}>
@@ -513,29 +517,6 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
                     ))}
                   </div>
                 ))}
-
-              {menu === 'time' &&
-                panel('时间', (
-                  <div className="flex flex-col gap-1.5 px-2 py-1.5 text-[11px] text-gray-600">
-                    {(['start_at', 'scheduled_at'] as const).map((key) => (
-                      <label key={key} className="flex items-center justify-between gap-2">
-                        <span>{key === 'start_at' ? '开始' : '截止'}</span>
-                        <input
-                          key={note[key] ?? 'none'}
-                          type="datetime-local"
-                          defaultValue={note[key] ? toLocalInput(note[key]) : ''}
-                          className="rounded border-0 bg-gray-50 px-1 py-0.5 text-[11px] text-gray-700 outline-none ring-1 ring-gray-200 focus:ring-amber-400"
-                          onChange={(e) => e.target.value && onPatch(note.id, { [key]: new Date(e.target.value).toISOString() })}
-                        />
-                      </label>
-                    ))}
-                    {range && (
-                      <button className="self-end text-gray-400 hover:text-red-500" onClick={() => (onPatch(note.id, { start_at: null, scheduled_at: null }), closeMenu())}>
-                        清除时间
-                      </button>
-                    )}
-                  </div>
-                ))}
               </div>
             )
             return canHover ? sheet : createPortal(sheet, document.body)
@@ -585,7 +566,17 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
 
       <div className={`flex items-center justify-end gap-2 whitespace-nowrap px-4 pb-2 text-[10px] leading-none ${boardDrag ? 'cursor-grab' : ''}`}>
         <span className={`mr-auto ${saveState === 'error' ? 'text-red-500' : 'opacity-50'}`}>{STATUS_TEXT[saveState ?? 'dirty']}</span>
-        <span className={`opacity-50 ${expired ? '!opacity-100 text-orange-600' : ''}`}>{range}</span>
+        {range && (
+          <button
+            ref={timeBtnRef}
+            type="button"
+            title="点击修改时间"
+            className={`cursor-pointer rounded px-1 py-0.5 transition-opacity hover:bg-black/10 hover:opacity-100 ${expired ? `!opacity-100 font-medium ${hex === COLORS.dark.hex ? 'text-orange-300' : 'text-orange-700'}` : 'opacity-65'}`}
+            onClick={() => setScheduleAnchor(timeBtnRef.current)}
+          >
+            {range}
+          </button>
+        )}
         {done && note.completed_at ? (
           (() => {
             const s = formatSpan(note.created_at, note.completed_at!)
@@ -607,6 +598,18 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
           </span>
         )}
       </div>
+
+      {scheduleAnchor && (
+        <SchedulePopover
+          anchorEl={scheduleAnchor}
+          value={{ start_at: note.start_at, scheduled_at: note.scheduled_at }}
+          onApply={(next) => {
+            onPatch(note.id, next)
+            setScheduleAnchor(null)
+          }}
+          onClose={() => setScheduleAnchor(null)}
+        />
+      )}
 
       {lightbox && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6" onClick={() => setLightbox(null)}>

@@ -1,6 +1,7 @@
 import { ChevronDown, MoreHorizontal, Plus, X } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from 'react'
-import { COLUMN_MIME, type NoteGroup } from '../types'
+import { COLUMN_MIME, EMPTY_SCHEDULE, type NoteGroup, type NoteSchedule } from '../types'
+import { ScheduleButton } from './SchedulePicker'
 
 interface Props {
   group: NoteGroup
@@ -11,7 +12,7 @@ interface Props {
   onToggle: () => void
   onHover: () => void
   onDrop: (event: DragEvent<HTMLElement>) => void
-  onAdd: (text: string) => Promise<boolean>
+  onAdd: (text: string, schedule?: NoteSchedule) => Promise<boolean>
   onRename: (name: string) => void
   onRemove: () => void
   children: ReactNode
@@ -28,6 +29,8 @@ export function TaskGroup({
   const [name, setName] = useState(group.name)
   const [adding, setAdding] = useState(false)
   const [text, setText] = useState('')
+  const [schedule, setSchedule] = useState<NoteSchedule>(EMPTY_SCHEDULE)
+  const [pickerOpen, setPickerOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const input = useRef<HTMLInputElement>(null)
 
@@ -51,14 +54,17 @@ export function TaskGroup({
     if (saving) return
     setAdding(false)
     setText('')
+    setSchedule(EMPTY_SCHEDULE)
+    setPickerOpen(false)
   }
 
   const addNote = async (keepOpen: boolean) => {
     if (!text.trim() || saving) return
     setSaving(true)
     try {
-      if (await onAdd(text.trim())) {
+      if (await onAdd(text.trim(), schedule.start_at || schedule.scheduled_at ? schedule : undefined)) {
         setText('')
+        setSchedule(EMPTY_SCHEDULE)
         setAdding(keepOpen && document.activeElement === input.current)
       }
     } finally {
@@ -166,31 +172,44 @@ export function TaskGroup({
             <div className="flex flex-col gap-2 px-2 pb-2">
               {adding && (
                 <form
-                  className="group-composer flex items-center gap-1 rounded-lg bg-white py-1 pl-3 pr-1 ring-1 ring-amber-400"
+                  className="group-composer flex flex-col gap-1.5 rounded-lg bg-white p-2 ring-1 ring-amber-400"
                   onSubmit={(event) => {
                     event.preventDefault()
                     void addNote(false)
                   }}
                   onBlur={(event) => {
-                    if (!text.trim() && !event.currentTarget.contains(event.relatedTarget)) cancelAdding()
+                    if (!pickerOpen && !text.trim() && !schedule.start_at && !schedule.scheduled_at && !event.currentTarget.contains(event.relatedTarget)) {
+                      cancelAdding()
+                    }
                   }}
                 >
                   <input
                     ref={input} autoFocus aria-label={`${group.name}新便签`} placeholder="回车连续添加"
                     value={text} readOnly={saving}
-                    className="min-w-0 flex-1 bg-transparent text-sm text-gray-700 outline-none placeholder:text-gray-400"
+                    className="min-w-0 w-full bg-transparent px-0.5 text-sm text-gray-700 outline-none placeholder:text-gray-400"
                     onChange={(event) => setText(event.target.value)}
                     onKeyDown={(event) => {
                       if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-                      if (event.key === 'Escape') cancelAdding()
+                      if (event.key === 'Escape' && !pickerOpen) cancelAdding()
                       if (event.key === 'Enter') {
                         event.preventDefault()
                         void addNote(true)
                       }
                     }}
                   />
-                  <button type="submit" disabled={saving || !text.trim()} className="group-submit">添加</button>
-                  <button type="button" disabled={saving} aria-label="取消新增便签" className="group-icon-btn" onClick={cancelAdding}><X size={15} /></button>
+                  <div className="flex flex-wrap items-center gap-1 border-t border-gray-100 pt-1.5">
+                    <ScheduleButton
+                      value={schedule}
+                      disabled={saving}
+                      onChange={setSchedule}
+                      onOpenChange={setPickerOpen}
+                      onAfterClose={() => input.current?.focus()}
+                    />
+                    <div className="ml-auto flex shrink-0 items-center gap-0.5">
+                      <button type="submit" disabled={saving || !text.trim()} className="group-submit !h-7 px-2">添加</button>
+                      <button type="button" disabled={saving} aria-label="取消新增便签" className="group-icon-btn !h-7 !w-7" onClick={cancelAdding}><X size={14} /></button>
+                    </div>
+                  </div>
                 </form>
               )}
               {children}

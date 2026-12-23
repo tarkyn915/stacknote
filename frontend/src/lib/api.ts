@@ -1,4 +1,4 @@
-import type { Column, Note, NoteGroup, NotePatch, Tag, User } from '../types'
+import type { Column, Note, NoteGroup, NotePatch, NotificationSettings, NotificationSettingsResponse, NotificationTestResult, Tag, User } from '../types'
 
 const STORAGE_KEY = 'token'
 const pendingWrites = new Set<Promise<unknown>>()
@@ -98,6 +98,15 @@ export const api = {
   changePassword: (currentPassword: string, password: string) => request<{ ok: true }>('/api/me/password', 'POST', { currentPassword, password }),
   token: () => request<{ api_token: string }>('/api/me/token'),
   rotateToken: () => request<{ api_token: string }>('/api/me/token', 'POST', {}),
+  notificationSettings: () => request<NotificationSettingsResponse>('/api/notifications/settings'),
+  saveNotificationSettings: (body: Partial<NotificationSettings>) =>
+    request<{ settings: NotificationSettings }>('/api/notifications/settings', 'PUT', body),
+  subscribePush: (sub: { endpoint: string; keys: { p256dh: string; auth: string } }) =>
+    request<{ ok: true; subscriptionCount: number }>('/api/notifications/subscribe', 'POST', sub),
+  unsubscribePush: (endpoint: string) =>
+    request<{ ok: true; subscriptionCount: number }>('/api/notifications/unsubscribe', 'POST', { endpoint }),
+  testNotification: (channel: 'all' | 'push' | 'webhook' = 'all') =>
+    request<NotificationTestResult>('/api/notifications/test', 'POST', { channel }),
   users: () => request<{ id: number; username: string; role: string; created_at: string }[]>('/api/users'),
   addUser: (body: { username: string; password: string }) => request<{ id: number; username: string; role: string; created_at: string }>('/api/users', 'POST', body),
   deleteUser: (id: number) => request<void>(`/api/users/${id}`, 'DELETE'),

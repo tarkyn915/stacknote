@@ -55,6 +55,38 @@ export interface NoteGroup {
   name: string
 }
 
+export type WebhookKind = 'auto' | 'bark' | 'serverchan' | 'feishu' | 'wecom' | 'dingtalk' | 'generic'
+
+export interface NotificationSettings {
+  notify_start: boolean
+  notify_end: boolean
+  lead_minutes: number
+  webhook_enabled: boolean
+  webhook_type: WebhookKind
+  webhook_url: string
+}
+
+export interface PushSubscriptionRecord {
+  id: number
+  user_id: number
+  endpoint: string
+  p256dh: string
+  auth: string
+  user_agent: string
+  created_at: string
+}
+
+export const WEBHOOK_KINDS: readonly WebhookKind[] = ['auto', 'bark', 'serverchan', 'feishu', 'wecom', 'dingtalk', 'generic']
+export const LEAD_MINUTES_OPTIONS = [0, 5, 15, 30, 60] as const
+export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
+  notify_start: true,
+  notify_end: true,
+  lead_minutes: 0,
+  webhook_enabled: false,
+  webhook_type: 'auto',
+  webhook_url: '',
+}
+
 export type BackupNote = Omit<Note, 'id' | 'user_id'> & { sort_order: number | null }
 export interface UserBackupData {
   notes: BackupNote[]
@@ -121,6 +153,24 @@ db.exec(`
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     auth_version INTEGER NOT NULL DEFAULT 0
   );
+  CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    endpoint TEXT NOT NULL UNIQUE,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    user_agent TEXT NOT NULL DEFAULT '',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS push_subscriptions_user_idx ON push_subscriptions (user_id);
+  CREATE TABLE IF NOT EXISTS notification_logs (
+    note_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    target_at TEXT NOT NULL,
+    lead_minutes INTEGER NOT NULL,
+    sent_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (note_id, kind, target_at, lead_minutes)
+  );
 `)
 
 const userColumns = (db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name)
@@ -182,8 +232,18 @@ export const createNote = (uid: number, input: NoteInput): Note => {
   const status = input.status ?? 'todo'
   const group = getGroups(uid).find((g) => g.id === input.group_id && g.column_id === status)
   const info = db
-    .prepare('INSERT INTO notes (user_id, content, color, status, tag, completed_at, group_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(uid, input.content ?? '', input.color ?? 'auto', status, input.tag ?? null, done ? new Date().toISOString() : null, group?.id ?? null)
+    .prepare('INSERT INTO notes (user_id, content, color, status, tag, start_at, scheduled_at, completed_at, group_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(
+      uid,
+      input.content ?? '',
+      input.color ?? 'auto',
+      status,
+      input.tag ?? null,
+      input.start_at ?? null,
+      input.scheduled_at ?? null,
+      done ? new Date().toISOString() : null,
+      group?.id ?? null,
+    )
   return getNote(uid, Number(info.lastInsertRowid))!
 }
 
@@ -225,7 +285,62 @@ export const updateNote = (uid: number, id: number, patch: NoteInput): Note | un
   return getNote(uid, id)
 }
 
-export const deleteNote = (uid: number, id: number) => db.prepare('DELETE FROM notes WHERE id = ? AND user_id = ?').run(id, uid).changes > 0
+export const deleteNote = (uid: number, id: number) => db.transaction(() => {
+  const deleted = db.prepare('DELETE FROM notes WHERE id = ? AND user_id = ?').run(id, uid).changes > 0
+  if (deleted) db.prepare('DELETE FROM notification_logs WHERE note_id = ?').run(id)
+  return deleted
+})()
+
+export const getNotificationSettings = (uid: number): NotificationSettings => {
+  const raw = parseMeta<unknown>(`notify_settings:${uid}`, DEFAULT_NOTIFICATION_SETTINGS)
+  if (!isRecord(raw)) return { ...DEFAULT_NOTIFICATION_SETTINGS }
+  const lead = typeof raw.lead_minutes === 'number' && (LEAD_MINUTES_OPTIONS as readonly number[]).includes(raw.lead_minutes)
+    ? raw.lead_minutes
+    : DEFAULT_NOTIFICATION_SETTINGS.lead_minutes
+  const webhookType = typeof raw.webhook_type === 'string' && (WEBHOOK_KINDS as readonly string[]).includes(raw.webhook_type)
+    ? (raw.webhook_type as WebhookKind)
+    : DEFAULT_NOTIFICATION_SETTINGS.webhook_type
+  return {
+    notify_start: typeof raw.notify_start === 'boolean' ? raw.notify_start : DEFAULT_NOTIFICATION_SETTINGS.notify_start,
+    notify_end: typeof raw.notify_end === 'boolean' ? raw.notify_end : DEFAULT_NOTIFICATION_SETTINGS.notify_end,
+    lead_minutes: lead,
+    webhook_enabled: typeof raw.webhook_enabled === 'boolean' ? raw.webhook_enabled : DEFAULT_NOTIFICATION_SETTINGS.webhook_enabled,
+    webhook_type: webhookType,
+    webhook_url: typeof raw.webhook_url === 'string' ? raw.webhook_url : '',
+  }
+}
+
+export const saveNotificationSettings = (uid: number, settings: NotificationSettings) =>
+  writeMeta(`notify_settings:${uid}`, JSON.stringify(settings))
+
+export const listPushSubscriptions = (uid: number): PushSubscriptionRecord[] =>
+  db.prepare('SELECT id, user_id, endpoint, p256dh, auth, user_agent, created_at FROM push_subscriptions WHERE user_id = ? ORDER BY id DESC')
+    .all(uid) as PushSubscriptionRecord[]
+
+export const upsertPushSubscription = (uid: number, sub: { endpoint: string; p256dh: string; auth: string; user_agent?: string }) => {
+  db.prepare(`
+    INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, user_agent)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(endpoint) DO UPDATE SET
+      user_id = excluded.user_id,
+      p256dh = excluded.p256dh,
+      auth = excluded.auth,
+      user_agent = excluded.user_agent
+  `).run(uid, sub.endpoint, sub.p256dh, sub.auth, (sub.user_agent ?? '').slice(0, 200))
+}
+
+export const deletePushSubscription = (uid: number, endpoint: string) =>
+  db.prepare('DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?').run(uid, endpoint).changes > 0
+
+export const deletePushSubscriptionByEndpoint = (endpoint: string) =>
+  db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(endpoint).changes > 0
+
+export const listScheduledActiveNotes = (): Note[] =>
+  (db.prepare('SELECT * FROM notes WHERE user_id IS NOT NULL AND is_archived = 0 AND (start_at IS NOT NULL OR scheduled_at IS NOT NULL)').all() as Row[]).map(toNote)
+
+export const claimNotificationLog = (noteId: number, kind: 'start' | 'end', targetAt: string, leadMinutes: number) =>
+  db.prepare('INSERT OR IGNORE INTO notification_logs (note_id, kind, target_at, lead_minutes) VALUES (?, ?, ?, ?)')
+    .run(noteId, kind, targetAt, leadMinutes).changes > 0
 
 const getMeta = db.prepare('SELECT value FROM meta WHERE key = ?')
 const setMeta = db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
@@ -372,8 +487,10 @@ export const getUser = (id: number) => db.prepare('SELECT * FROM users WHERE id 
 export const ownsLegacyUploads = (uid: number) => getUser(uid)?.role === 'admin'
 export const listUsers = () => db.prepare('SELECT id, username, role, created_at FROM users ORDER BY id').all() as Omit<User, 'password_hash' | 'api_token'>[]
 export const deleteUser = (id: number) => db.transaction(() => {
+  db.prepare('DELETE FROM notification_logs WHERE note_id IN (SELECT id FROM notes WHERE user_id = ?)').run(id)
+  db.prepare('DELETE FROM push_subscriptions WHERE user_id = ?').run(id)
   db.prepare('DELETE FROM notes WHERE user_id = ?').run(id)
-  for (const key of [`columns:${id}`, `tags:${id}`, `groups:${id}`]) db.prepare('DELETE FROM meta WHERE key = ?').run(key)
+  for (const key of [`columns:${id}`, `tags:${id}`, `groups:${id}`, `notify_settings:${id}`]) db.prepare('DELETE FROM meta WHERE key = ?').run(key)
   db.prepare('DELETE FROM users WHERE id = ?').run(id)
 })()
 

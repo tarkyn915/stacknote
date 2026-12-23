@@ -1,20 +1,23 @@
 import { Send } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import type { Column, NoteGroup } from '../types'
+import { EMPTY_SCHEDULE, type Column, type NoteGroup, type NoteSchedule } from '../types'
 import { toast, uploadImage } from '../lib/toast'
+import { ScheduleButton } from './SchedulePicker'
 
 interface Props {
   columns: Column[]
   groups: NoteGroup[]
   initialColumn?: string
   onClose: () => void
-  onSubmit: (status: string, text: string, group: string | null) => Promise<boolean>
+  onSubmit: (status: string, text: string, group: string | null, schedule?: NoteSchedule) => Promise<boolean>
 }
 
 export function QuickCapture({ columns, groups, initialColumn, onClose, onSubmit }: Props) {
   const [text, setText] = useState('')
   const [status, setStatus] = useState(initialColumn ?? columns[0]?.id ?? '')
   const [groupId, setGroupId] = useState('')
+  const [schedule, setSchedule] = useState<NoteSchedule>(EMPTY_SCHEDULE)
+  const [pickerOpen, setPickerOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const available = columns.find((column) => column.id === status)?.color === 'green'
     ? [] : groups.filter((group) => group.column_id === status)
@@ -29,14 +32,14 @@ export function QuickCapture({ columns, groups, initialColumn, onClose, onSubmit
     if (!value || saving) return
     setSaving(true)
     try {
-      if (await onSubmit(status, value, groupId || null)) onClose()
+      if (await onSubmit(status, value, groupId || null, schedule.start_at || schedule.scheduled_at ? schedule : undefined)) onClose()
     } finally {
       setSaving(false)
     }
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onMouseDown={(e) => !saving && e.target === e.currentTarget && onClose()}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onMouseDown={(e) => !saving && !pickerOpen && e.target === e.currentTarget && onClose()}>
       <div className="flex w-full min-w-0 max-w-lg flex-col gap-2 rounded-2xl bg-white p-4 text-gray-800 shadow-2xl">
         <textarea
           ref={ref}
@@ -65,10 +68,10 @@ export function QuickCapture({ columns, groups, initialColumn, onClose, onSubmit
               e.preventDefault()
               void submit()
             }
-            if (e.key === 'Escape' && !saving) onClose()
+            if (e.key === 'Escape' && !saving && !pickerOpen) onClose()
           }}
         />
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <select aria-label="栏目" disabled={saving} value={status} className="min-w-0 rounded bg-gray-100 px-2 py-1 text-xs text-gray-600 outline-none" onChange={(e) => {
             setStatus(e.target.value)
             setGroupId('')
@@ -86,6 +89,13 @@ export function QuickCapture({ columns, groups, initialColumn, onClose, onSubmit
               {available.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
             </select>
           )}
+          <ScheduleButton
+            value={schedule}
+            disabled={saving}
+            onChange={setSchedule}
+            onOpenChange={setPickerOpen}
+            onAfterClose={() => ref.current?.focus()}
+          />
           <button disabled={saving || !text.trim()} className="ml-auto flex shrink-0 items-center gap-1 rounded-full bg-amber-400 px-3 py-1.5 text-xs text-amber-900 hover:bg-amber-300 disabled:opacity-60" onClick={submit}>
             <Send size={12} />
             保存

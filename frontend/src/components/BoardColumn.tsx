@@ -1,8 +1,9 @@
 import { Archive, ChevronsDownUp, ChevronsUpDown, FolderPlus, Plus, X } from 'lucide-react'
 import { useRef, useState, type DragEvent, type ReactNode } from 'react'
-import { COLUMN_MIME, COLORS, COLOR_LIST, type Column } from '../types'
+import { COLUMN_MIME, COLORS, COLOR_LIST, EMPTY_SCHEDULE, type Column, type NoteSchedule } from '../types'
 import { startGhost } from '../lib/ghost'
 import { useCanHover } from '../lib/useCanHover'
+import { ScheduleButton } from './SchedulePicker'
 
 interface Props {
   column: Column
@@ -21,7 +22,7 @@ interface Props {
   onColor: (color: Column['color']) => void
   onRemove: () => void
   onArchive: () => void
-  onAdd: (text: string) => void
+  onAdd: (text: string, schedule?: NoteSchedule) => Promise<boolean> | void
   onAddGroup: (name: string) => Promise<boolean>
   allGroupsClosed?: boolean
   onToggleGroups?: () => void
@@ -42,9 +43,38 @@ export function BoardColumn({
   const [adding, setAdding] = useState(false)
   const [draft, setDraft] = useState(column.name)
   const [text, setText] = useState('')
+  const [schedule, setSchedule] = useState<NoteSchedule>(EMPTY_SCHEDULE)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [savingNote, setSavingNote] = useState(false)
+  const noteInputRef = useRef<HTMLInputElement>(null)
   const [groupName, setGroupName] = useState('')
   const [addingGroup, setAddingGroup] = useState(false)
   const [savingGroup, setSavingGroup] = useState(false)
+
+  const closeNoteForm = () => {
+    if (savingNote) return
+    setAdding(false)
+    setText('')
+    setSchedule(EMPTY_SCHEDULE)
+    setPickerOpen(false)
+  }
+
+  const submitNote = async () => {
+    const value = text.trim()
+    if (!value || savingNote) return
+    setSavingNote(true)
+    try {
+      const ok = await onAdd(value, schedule.start_at || schedule.scheduled_at ? schedule : undefined)
+      if (ok !== false) {
+        setAdding(false)
+        setText('')
+        setSchedule(EMPTY_SCHEDULE)
+        setPickerOpen(false)
+      }
+    } finally {
+      setSavingNote(false)
+    }
+  }
 
   const submit = () => {
     setEditing(false)
@@ -212,23 +242,53 @@ export function BoardColumn({
       <div className="flex min-h-24 flex-1 flex-col gap-3 px-0.5 pb-0.5 board-scroll min-h-0 overflow-y-auto">
         {adding && (
           <form
-            className="flex items-center gap-2 rounded-lg bg-white px-3 py-2 text-sm shadow-sm ring-1 ring-amber-400"
+            className="flex flex-col gap-2 rounded-lg bg-white p-2.5 text-sm shadow-sm ring-1 ring-amber-400"
             onSubmit={(e) => {
               e.preventDefault()
-              if (text.trim()) onAdd(text.trim())
-              setAdding(false)
-              setText('')
+              void submitNote()
+            }}
+            onBlur={(e) => {
+              if (!pickerOpen && !text.trim() && !schedule.start_at && !schedule.scheduled_at && !e.currentTarget.contains(e.relatedTarget)) {
+                closeNoteForm()
+              }
             }}
           >
             <input
+              ref={noteInputRef}
               autoFocus
               value={text}
+              readOnly={savingNote}
               placeholder="写点什么… 回车创建"
-              className="w-full bg-transparent text-gray-700 outline-none placeholder:text-gray-400"
+              className="w-full bg-transparent px-0.5 text-sm text-gray-700 outline-none placeholder:text-gray-400"
               onChange={(e) => setText(e.target.value)}
-              onBlur={() => setAdding(false)}
-              onKeyDown={(e) => e.key === 'Escape' && setAdding(false)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
+                if (e.key === 'Escape' && !pickerOpen) closeNoteForm()
+              }}
             />
+            <div className="flex flex-wrap items-center gap-1.5 border-t border-gray-100 pt-1.5">
+              <ScheduleButton
+                value={schedule}
+                disabled={savingNote}
+                onChange={setSchedule}
+                onOpenChange={setPickerOpen}
+                onAfterClose={() => noteInputRef.current?.focus()}
+              />
+              <div className="ml-auto flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  disabled={savingNote}
+                  aria-label="取消新建便签"
+                  className="rounded-md px-2 py-1 text-xs text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600"
+                  onClick={closeNoteForm}
+                >
+                  取消
+                </button>
+                <button type="submit" disabled={savingNote || !text.trim()} className="group-submit !h-7 px-2.5">
+                  创建
+                </button>
+              </div>
+            </div>
           </form>
         )}
         {placeholder && !adding ? (

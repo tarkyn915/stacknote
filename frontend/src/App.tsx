@@ -18,10 +18,11 @@ import { groupNotesByDay } from './lib/noteDays'
 import { flipCards, snapshotCards } from './lib/flip'
 import { consumeGhostDrop } from './lib/ghost'
 import { consumeTouchDrop } from './lib/touchDrag'
+import { checkForegroundReminders } from './lib/notify'
 import { subscribeToast, toast } from './lib/toast'
 import { formatStackDay } from './lib/time'
 import { useCanHover } from './lib/useCanHover'
-import type { Column, Note, NoteGroup, NotePatch, SaveState, Tag, User } from './types'
+import type { Column, Note, NoteGroup, NotePatch, NoteSchedule, NotificationSettings, SaveState, Tag, User } from './types'
 import { COLUMN_MIME, COLORS, pickState } from './types'
 
 type Phase = 'checking' | 'login' | 'ready' | 'offline'
@@ -100,10 +101,30 @@ export default function App() {
     return { theme: 'system', shortcuts: true }
   })
   const [user, setUser] = useState<User | null>(null)
+  const [notifySettings, setNotifySettings] = useState<NotificationSettings | null>(null)
   const [moreOpen, setMoreOpen] = useState(false)
   const [userOpen, setUserOpen] = useState(false)
   const [toastState, setToastState] = useState<{ msg: string; undo?: () => void; key: number } | null>(null)
   useEffect(() => subscribeToast((msg, undo) => setToastState(msg ? { msg, undo, key: Date.now() } : null)), [])
+  useEffect(() => {
+    if (phase !== 'ready' || !user) return
+    let live = true
+    api.notificationSettings().then((res) => {
+      if (live) setNotifySettings(res.settings)
+    }).catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [phase, user])
+
+  useEffect(() => {
+    if (phase !== 'ready' || !user || !notifySettings) return
+    const run = () => checkForegroundReminders(user.id, notes, columns, notifySettings)
+    run()
+    const id = setInterval(run, 15_000)
+    return () => clearInterval(id)
+  }, [phase, user, notifySettings, notes, columns])
+
   useEffect(() => {
     if (phase !== 'ready') return
     try {
@@ -480,9 +501,15 @@ export default function App() {
     noticeTimer.current = setTimeout(() => setNotice(''), 2000)
   }
 
-  const create = async (status = columns[0]?.id, content = '', group_id: string | null = null) => {
+  const create = async (status = columns[0]?.id, content = '', group_id: string | null = null, schedule?: NoteSchedule) => {
     try {
-      const note = await api.create({ status, content, group_id })
+      const note = await api.create({
+        status,
+        content,
+        group_id,
+        ...(schedule?.start_at ? { start_at: schedule.start_at } : {}),
+        ...(schedule?.scheduled_at ? { scheduled_at: schedule.scheduled_at } : {}),
+      })
       setNotes((ns) => {
         const at = ns.findIndex((n) => !n.is_pinned)
         const copy = [...ns]
@@ -1017,7 +1044,7 @@ export default function App() {
           onArchive={() => archiveColumn(col)}
           done={col.color === 'green'}
           hideHeader={mobile}
-          onAdd={(text) => create(col.id, text)}
+          onAdd={(text, schedule) => create(col.id, text, null, schedule)}
           onAddGroup={(name) => addGroup(col, name)}
           allGroupsClosed={ids.length > 1 ? allClosed : undefined}
           onToggleGroups={() => setGroupsClosed(ids, !allClosed)}
@@ -1047,7 +1074,7 @@ export default function App() {
           <TaskGroup key={group.id} group={group} count={groupedNotes.length} open={!collapsed.has(group.id)} dragging={!!dragNote}
             highlighted={highlightedArea?.col === colId && highlightedArea.group === group.id}
             onToggle={() => setGroupsClosed([group.id], !collapsed.has(group.id))} onHover={() => setTarget(colId, undefined, true, group.id)} onDrop={dropIn(column, group.id)}
-            onAdd={(text) => create(colId, text, group.id)} onRename={(name) => renameGroup(group, name)} onRemove={() => removeGroup(group)}>
+            onAdd={(text, schedule) => create(colId, text, group.id, schedule)} onRename={(name) => renameGroup(group, name)} onRemove={() => removeGroup(group)}>
             {groupedNotes.map(renderNote)}
           </TaskGroup>
       )),
@@ -1244,6 +1271,9 @@ export default function App() {
                 <button className="rounded px-2.5 py-2 text-left hover:bg-gray-100" onClick={() => openAccount('account')}>
                   账号设置
                 </button>
+                <button className="rounded px-2.5 py-2 text-left hover:bg-gray-100" onClick={() => openAccount('notifications')}>
+                  通知提醒
+                </button>
                 <button className="rounded px-2.5 py-2 text-left hover:bg-gray-100" onClick={() => openAccount('api')}>
                   API 管理
                 </button>
@@ -1362,7 +1392,7 @@ export default function App() {
 
       {archiveOpen && <ArchiveModal columns={columns} onClose={() => setArchiveOpen(false)} onRestore={restoreNote} />}
       {accountOpen && user && (
-        <AccountModal key={accountTab} user={user} columns={columns} initialTab={accountTab} preferences={preferences} onPreferencesChange={updatePreferences} beforeBackup={beforeBackup} onDataImported={dataImported} onClose={() => setAccountOpen(false)} />
+        <AccountModal key={accountTab} user={user} columns={columns} initialTab={accountTab} preferences={preferences} onPreferencesChange={updatePreferences} onNotifySettingsChange={setNotifySettings} beforeBackup={beforeBackup} onDataImported={dataImported} onClose={() => setAccountOpen(false)} />
       )}
 
       {toastState && <ToastBar key={toastState.key} msg={toastState.msg} undo={toastState.undo} onDone={() => setToastState(null)} />}
