@@ -147,7 +147,7 @@ export function TaskGroup({
         </button>
         {menu && <>
           <div className="fixed inset-0 z-20" onClick={() => setMenu(null)} />
-          <div className={`absolute right-1 z-30 flex w-48 max-w-full flex-col rounded-lg bg-white p-1.5 text-xs text-gray-700 shadow-lg ring-1 ring-black/5 ${menu === 'above' ? 'bottom-full' : 'top-full'}`}>
+          <div className={`absolute right-1 z-30 flex w-48 max-w-full flex-col rounded-lg bg-white p-1.5 text-xs text-gray-700 shadow-lg ring-1 ring-black/5 ${menu === 'above' ? 'menu-pop-in-up bottom-full' : 'menu-pop-in top-full'}`}>
             <button
               autoFocus className="min-h-9 rounded px-3 py-2 text-left hover:bg-gray-100"
               onClick={() => {
@@ -172,7 +172,7 @@ export function TaskGroup({
             <div className="flex flex-col gap-2 px-2 pb-2">
               {adding && (
                 <form
-                  className="group-composer flex flex-col gap-1.5 rounded-lg bg-white p-2 ring-1 ring-amber-400"
+                  className="group-composer composer-in flex flex-col gap-1.5 rounded-lg bg-white p-2 ring-1 ring-amber-400"
                   onSubmit={(event) => {
                     event.preventDefault()
                     void addNote(false)

@@ -264,7 +264,7 @@ export function SchedulePopover({ anchorEl, value, initialSlot, onApply, onClose
   return createPortal(
     <>
       <div
-        className={`fixed inset-0 z-[75] ${narrow ? 'bg-black/45' : ''}`}
+        className={`fixed inset-0 z-[75] ${narrow ? 'modal-backdrop-in bg-black/45 backdrop-blur-[2px]' : ''}`}
         onMouseDown={(e) => {
           e.preventDefault()
           e.stopPropagation()
@@ -280,7 +280,7 @@ export function SchedulePopover({ anchorEl, value, initialSlot, onApply, onClose
         className={
           narrow
             ? 'schedule-popover touch-sheet fixed inset-x-0 bottom-0 z-[80] flex max-h-[88dvh] flex-col rounded-t-2xl bg-white px-3 pb-[calc(env(safe-area-inset-bottom)+12px)] pt-2 text-gray-800 shadow-2xl ring-1 ring-black/10'
-            : 'schedule-popover fixed z-[80] flex w-[388px] max-w-[calc(100vw-24px)] flex-col rounded-2xl bg-white p-3 text-gray-800 shadow-2xl ring-1 ring-black/10'
+            : 'schedule-popover popover-in fixed z-[80] flex w-[388px] max-w-[calc(100vw-24px)] flex-col rounded-2xl bg-white p-3 text-gray-800 shadow-2xl ring-1 ring-black/10'
         }
         onMouseDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
@@ -533,7 +533,7 @@ export function SchedulePopover({ anchorEl, value, initialSlot, onApply, onClose
             <button
               type="button"
               disabled={invalid}
-              className="rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-medium text-amber-950 transition-colors hover:bg-amber-300 disabled:opacity-40"
+              className="btn-press rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-medium text-amber-950 hover:bg-amber-300 disabled:opacity-40"
               onClick={apply}
             >
               确定
@@ -571,7 +571,7 @@ export function ScheduleButton({ value, onChange, disabled, onOpenChange, onAfte
         disabled={disabled}
         data-active={!!label || !!anchorEl}
         title={label ? `时间：${label}` : '设置开始/结束时间'}
-        className="schedule-trigger flex min-w-0 items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors disabled:opacity-50"
+        className="schedule-trigger btn-press flex min-w-0 items-center gap-1 rounded-md px-2 py-1 text-xs disabled:opacity-50"
         onClick={(e) => {
           if (anchorEl) {
             close()

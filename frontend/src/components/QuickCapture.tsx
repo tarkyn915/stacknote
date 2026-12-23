@@ -39,8 +39,8 @@ export function QuickCapture({ columns, groups, initialColumn, onClose, onSubmit
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onMouseDown={(e) => !saving && !pickerOpen && e.target === e.currentTarget && onClose()}>
-      <div className="flex w-full min-w-0 max-w-lg flex-col gap-2 rounded-2xl bg-white p-4 text-gray-800 shadow-2xl">
+    <div className="modal-backdrop-in fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[2px]" onMouseDown={(e) => !saving && !pickerOpen && e.target === e.currentTarget && onClose()}>
+      <div className="modal-panel-in flex w-full min-w-0 max-w-lg flex-col gap-2 rounded-2xl bg-white p-4 text-gray-800 shadow-2xl">
         <textarea
           ref={ref}
           value={text}
@@ -96,7 +96,7 @@ export function QuickCapture({ columns, groups, initialColumn, onClose, onSubmit
             onOpenChange={setPickerOpen}
             onAfterClose={() => ref.current?.focus()}
           />
-          <button disabled={saving || !text.trim()} className="ml-auto flex shrink-0 items-center gap-1 rounded-full bg-amber-400 px-3 py-1.5 text-xs text-amber-900 hover:bg-amber-300 disabled:opacity-60" onClick={submit}>
+          <button disabled={saving || !text.trim()} className="btn-press ml-auto flex shrink-0 items-center gap-1 rounded-full bg-amber-400 px-3 py-1.5 text-xs text-amber-900 hover:bg-amber-300 disabled:opacity-60" onClick={submit}>
             <Send size={12} />
             保存
           </button>

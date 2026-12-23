@@ -43,7 +43,7 @@ const WEBHOOK_OPTIONS: { value: WebhookKind; label: string; placeholder: string 
   { value: 'generic', label: '通用 Webhook（POST JSON）', placeholder: 'https://example.com/webhook' },
 ]
 const field = 'w-full rounded-lg border-0 bg-gray-100 px-3 py-2 text-sm text-gray-700 outline-none ring-1 ring-transparent focus:ring-amber-400'
-const submit = 'rounded-lg bg-amber-400 px-3 py-2 text-xs font-medium text-amber-950 hover:bg-amber-300 disabled:opacity-50'
+const submit = 'btn-press rounded-lg bg-amber-400 px-3 py-2 text-xs font-medium text-amber-950 hover:bg-amber-300 disabled:opacity-50'
 type BackupPreview = { format: string; version: number; notes: unknown[]; columns: unknown[]; tags: unknown[]; images: unknown[]; preferences?: unknown }
 const isBackupPreview = (value: unknown): value is BackupPreview => {
   if (!value || typeof value !== 'object') return false
@@ -400,7 +400,7 @@ export function AccountModal({ user, columns, initialTab, preferences, onPrefere
       </div>
 
       {tab === 'account' && (
-        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 text-xs text-gray-600">
+        <div key="account" className="tab-content-in min-h-0 flex-1 space-y-5 overflow-y-auto p-4 text-xs text-gray-600">
           <div className="flex items-center gap-3">
             <div className="flex h-12 w-12 items-center justify-center rounded-full bg-gradient-to-br from-amber-300 to-orange-400 text-lg font-semibold text-amber-950 shadow-sm">
               {user.username.slice(0, 1).toUpperCase()}
@@ -460,7 +460,7 @@ export function AccountModal({ user, columns, initialTab, preferences, onPrefere
       )}
 
       {tab === 'notifications' && (
-        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 text-xs text-gray-600">
+        <div key="notifications" className="tab-content-in min-h-0 flex-1 space-y-5 overflow-y-auto p-4 text-xs text-gray-600">
           {!notify ? (
             <p className="py-8 text-center text-gray-400">加载通知设置…</p>
           ) : (
@@ -618,7 +618,7 @@ export function AccountModal({ user, columns, initialTab, preferences, onPrefere
       )}
 
       {tab === 'api' && (
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 text-xs text-gray-600">
+        <div key="api" className="tab-content-in min-h-0 flex-1 space-y-4 overflow-y-auto p-4 text-xs text-gray-600">
           <section>
             <div className="mb-2 flex items-center justify-between gap-2">
               <h3 className="flex items-center gap-1.5 font-medium text-gray-800"><KeyRound size={14} />API Token</h3>
@@ -656,7 +656,7 @@ export function AccountModal({ user, columns, initialTab, preferences, onPrefere
       )}
 
       {tab === 'users' && user.role === 'admin' && (
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 text-xs text-gray-600">
+        <div key="users" className="tab-content-in min-h-0 flex-1 space-y-4 overflow-y-auto p-4 text-xs text-gray-600">
           <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl bg-gray-50 px-3 py-3">
             <span><span className="block font-medium text-gray-800">开放注册</span><span className="mt-1 block text-[10px] text-gray-400">关闭后，仅管理员可新增账号</span></span>
             <input type="checkbox" checked={registerOpen} onChange={(e) => changeRegister(e.target.checked)} className="h-4 w-4 accent-amber-500" />

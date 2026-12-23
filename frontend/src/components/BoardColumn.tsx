@@ -141,7 +141,7 @@ export function BoardColumn({
             />
             {palette && !canHover && <div className="fixed inset-0 z-[5]" onClick={() => setPalette(false)} />}
             {palette && (
-              <div className="absolute left-0 top-7 z-20 flex gap-1.5 rounded-full bg-white p-1.5 shadow-lg ring-1 ring-black/5">
+              <div className="menu-pop-in-left absolute left-0 top-7 z-20 flex gap-1.5 rounded-full bg-white p-1.5 shadow-lg ring-1 ring-black/5">
                 {COLOR_LIST.map((c) => (
                   <button
                     key={c}
@@ -207,7 +207,7 @@ export function BoardColumn({
           )}
       {!done && (addingGroup ? (
           <form
-            className="group-composer mb-2 flex shrink-0 items-center gap-1 rounded-lg border border-amber-400/60 bg-white py-1 pl-2 pr-1"
+            className="group-composer composer-in mb-2 flex shrink-0 items-center gap-1 rounded-lg border border-amber-400/60 bg-white py-1 pl-2 pr-1"
             onSubmit={(event) => {
               event.preventDefault()
               void createGroup()
@@ -242,7 +242,7 @@ export function BoardColumn({
       <div className="flex min-h-24 flex-1 flex-col gap-3 px-0.5 pb-0.5 board-scroll min-h-0 overflow-y-auto">
         {adding && (
           <form
-            className="flex flex-col gap-2 rounded-lg bg-white p-2.5 text-sm shadow-sm ring-1 ring-amber-400"
+            className="composer-in flex flex-col gap-2 rounded-lg bg-white p-2.5 text-sm shadow-sm ring-1 ring-amber-400"
             onSubmit={(e) => {
               e.preventDefault()
               void submitNote()

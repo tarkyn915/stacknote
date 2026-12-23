@@ -265,13 +265,13 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
   }
 
   const panel = (title: string, children: ReactNode) => (
-    <>
+    <div className="submenu-in">
       <button className="note-menu-item flex w-full items-center gap-1 px-2 py-1.5 text-left text-gray-400 hover:text-gray-700" onClick={() => setMenu('main')}>
         <ChevronLeft size={13} />
         {title}
       </button>
       <div className="border-t border-gray-100 pt-1">{children}</div>
-    </>
+    </div>
   )
 
   const choice = (label: string, selected: boolean, onClick: () => void, dot?: string) => (
@@ -350,7 +350,7 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
       }}
     >
       {menu && <div className="fixed inset-0 z-[5]" onClick={closeMenu} />}
-      {menu && !canHover && createPortal(<div className="fixed inset-0 z-[60] bg-black/40" onClick={closeMenu} />, document.body)}
+      {menu && !canHover && createPortal(<div className="modal-backdrop-in fixed inset-0 z-[60] bg-black/40 backdrop-blur-[2px]" onClick={closeMenu} />, document.body)}
 
       <button
         title={done ? '标记为未完成' : '标记为已完成'}
@@ -395,7 +395,7 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
               <div
                 className={
                 canHover
-                  ? 'absolute right-0 top-full mt-1 z-30 w-44 rounded-xl bg-white p-1.5 text-xs text-gray-700 shadow-xl ring-1 ring-black/5'
+                  ? 'menu-pop-in absolute right-0 top-full mt-1 z-30 w-44 rounded-xl bg-white p-1.5 text-xs text-gray-700 shadow-xl ring-1 ring-black/5'
                   : 'touch-sheet fixed inset-x-0 bottom-0 z-[70] rounded-t-2xl bg-white px-2 pb-[calc(env(safe-area-inset-bottom)+8px)] pt-1 text-sm text-gray-700 shadow-2xl'
                 }
               >
@@ -447,7 +447,7 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
                 ))}
 
               {menu === 'move' && (
-                <div className="move-sheet">
+                <div className="move-sheet submenu-in">
                   <div className="flex items-center justify-between px-2 pb-1 pt-2">
                     <span className="text-xs font-medium text-gray-400">移至</span>
                     <button className="note-menu-item flex items-center gap-1 rounded px-2 py-1 text-xs text-gray-400 hover:text-gray-700" onClick={closeMenu}>
@@ -612,8 +612,8 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
       )}
 
       {lightbox && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6" onClick={() => setLightbox(null)}>
-          <img src={lightbox} alt="" className="max-h-full max-w-full rounded-lg" />
+        <div className="modal-backdrop-in fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6 backdrop-blur-sm" onClick={() => setLightbox(null)}>
+          <img src={lightbox} alt="" className="lightbox-img-in max-h-full max-w-full rounded-lg shadow-2xl" />
         </div>
       )}
     </article>

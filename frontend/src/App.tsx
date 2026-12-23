@@ -8,6 +8,7 @@ import { BoardColumn } from './components/BoardColumn'
 import { HistoryGroup } from './components/HistoryGroup'
 import { TaskGroup } from './components/TaskGroup'
 import { Login } from './components/Login'
+import { MobileBoardPager } from './components/MobileBoardPager'
 import { NoteCard } from './components/NoteCard'
 import { QuickCapture } from './components/QuickCapture'
 import { ToastBar } from './components/ToastBar'
@@ -1230,11 +1231,11 @@ export default function App() {
           {notice && <span className="text-xs text-red-500 max-md:hidden">{notice}</span>}
           {(moreOpen || userOpen) && !canHover && <div className="fixed inset-0 z-40" onClick={() => (setMoreOpen(false), setUserOpen(false))} />}
           <div className="relative" onMouseLeave={canHover ? () => setMoreOpen(false) : undefined}>
-            <button onClick={(e) => (e.stopPropagation(), setMoreOpen((v) => !v))} title="更多" className="flex h-9 w-9 items-center justify-center rounded-full text-gray-400 hover:bg-black/5 hover:text-gray-700">
+            <button onClick={(e) => (e.stopPropagation(), setMoreOpen((v) => !v))} title="更多" className="btn-press flex h-9 w-9 items-center justify-center rounded-full text-gray-400 hover:bg-black/5 hover:text-gray-700">
               <MoreHorizontal size={16} />
             </button>
             {moreOpen && (
-              <div className="absolute right-0 top-full z-50 flex w-36 flex-col gap-0.5 rounded-xl bg-white p-1.5 text-xs text-gray-700 shadow-lg ring-1 ring-black/5">
+              <div className="menu-pop-in absolute right-0 top-full z-50 flex w-36 flex-col gap-0.5 rounded-xl bg-white p-1.5 text-xs text-gray-700 shadow-lg ring-1 ring-black/5">
                 {(
                   [
                     ['新建列', () => setAdding(true)],
@@ -1252,22 +1253,22 @@ export default function App() {
           <button
             onClick={() => setCaptureOpen(true)}
             title="新建便签（Alt + Space）"
-            className="hidden h-9 items-center gap-1 rounded-full bg-amber-400 px-3 text-xs text-amber-900 shadow hover:bg-amber-300 md:flex md:py-1.5"
+            className="btn-press hidden h-9 items-center gap-1 rounded-full bg-amber-400 px-3 text-xs text-amber-900 shadow hover:bg-amber-300 md:flex md:py-1.5"
           >
             <Plus size={16} />
             <span className="max-sm:hidden">新建便签</span>
             <kbd className="ml-1 hidden rounded bg-black/10 px-1 font-sans text-[10px] text-amber-900/60 max-lg:hidden">Alt+Space</kbd>
           </button>
           <div className="relative" onMouseLeave={canHover ? () => setUserOpen(false) : undefined}>
-            <button onClick={(e) => (e.stopPropagation(), setUserOpen((v) => !v))} className="flex h-9 items-center gap-1 rounded-full bg-black/10 px-2 text-xs text-gray-600 hover:bg-black/15">
+            <button onClick={(e) => (e.stopPropagation(), setUserOpen((v) => !v))} className="btn-press flex h-9 items-center gap-1 rounded-full bg-black/10 px-2 text-xs text-gray-600 hover:bg-black/15">
               <span className="flex h-5 w-5 items-center justify-center rounded-full bg-amber-400 text-[10px] font-bold text-amber-900">
                 {(user?.username ?? '?').slice(0, 1).toUpperCase()}
               </span>
               <span className="max-sm:hidden">{user?.username}</span>
-              <ChevronDown size={12} className="max-sm:hidden" />
+              <ChevronDown size={12} className={`transition-transform duration-200 max-sm:hidden ${userOpen ? 'rotate-180' : ''}`} />
             </button>
             {userOpen && (
-              <div className="absolute right-0 top-full z-50 flex w-44 flex-col gap-0.5 rounded-xl bg-white p-1.5 text-xs text-gray-700 shadow-lg ring-1 ring-black/5">
+              <div className="menu-pop-in absolute right-0 top-full z-50 flex w-44 flex-col gap-0.5 rounded-xl bg-white p-1.5 text-xs text-gray-700 shadow-lg ring-1 ring-black/5">
                 <button className="rounded px-2.5 py-2 text-left hover:bg-gray-100" onClick={() => openAccount('account')}>
                   账号设置
                 </button>
@@ -1298,49 +1299,33 @@ export default function App() {
             <p className="text-sm">还没有便签</p>
           </div>
         ) : mobile ? (
-          <div className="flex h-full min-h-0 flex-col gap-3">
-            <div className="flex w-full shrink-0 gap-1 overflow-x-auto rounded-xl bg-white/60 p-1">
-              {board.map(({ column: c, count }) => (
-                <button
-                  key={c.id}
-                  aria-pressed={activeColumn.column.id === c.id}
-                  className={`flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-2 text-xs transition-colors ${
-                    activeColumn.column.id === c.id ? 'bg-gray-800 text-white' : 'text-gray-500'
-                  }`}
-                  onClick={() => q ? setSearchTab(c.id) : setTab(c.id)}
-                  onDragOver={(e) => {
-                    if (!dragNote) return
-                    e.preventDefault()
-                    setTarget(c.id)
-                    if (tabHoverColumn.current === c.id) return
-                    clearTimeout(tabHoverTimer.current)
-                    tabHoverColumn.current = c.id
-                    tabHoverTimer.current = setTimeout(() => {
-                      if (q) setSearchTab(c.id)
-                      else setTab(c.id)
-                    }, 450)
-                  }}
-                  onDragLeave={() => {
-                    if (tabHoverColumn.current !== c.id) return
-                    clearTimeout(tabHoverTimer.current)
-                    tabHoverColumn.current = null
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault()
-                    e.stopPropagation()
-                    clearTimeout(tabHoverTimer.current)
-                    tabHoverColumn.current = null
-                    dropIn(c)(e)
-                  }}
-                >
-                  <span className="h-2 w-2 rounded-full" style={{ backgroundColor: COLORS[c.color].hex }} />
-                  {c.name}
-                  <span className="opacity-50">{count}</span>
-                </button>
-              ))}
-            </div>
-            {renderColumn(activeColumn)}
-          </div>
+          <MobileBoardPager
+            board={board}
+            activeColumnId={activeColumn.column.id}
+            draggingNote={!!dragNote}
+            onSelectColumn={(id) => (q ? setSearchTab(id) : setTab(id))}
+            onTabDragOver={(id) => {
+              setTarget(id)
+              if (tabHoverColumn.current === id) return
+              clearTimeout(tabHoverTimer.current)
+              tabHoverColumn.current = id
+              tabHoverTimer.current = setTimeout(() => {
+                if (q) setSearchTab(id)
+                else setTab(id)
+              }, 450)
+            }}
+            onTabDragLeave={(id) => {
+              if (tabHoverColumn.current !== id) return
+              clearTimeout(tabHoverTimer.current)
+              tabHoverColumn.current = null
+            }}
+            onTabDrop={(c, e) => {
+              clearTimeout(tabHoverTimer.current)
+              tabHoverColumn.current = null
+              dropIn(c)(e)
+            }}
+            renderColumn={renderColumn}
+          />
         ) : (
           <div className="flex h-full items-start gap-5">
             {board.map(renderColumn)}
@@ -1351,7 +1336,7 @@ export default function App() {
                   const name = new FormData(e.currentTarget).get('name')?.toString().trim()
                   if (name) void addColumn(name)
                 }}
-                className="flex h-full min-w-[220px] flex-1 flex-col gap-2 rounded-xl bg-white/40 p-3"
+                className="composer-in flex h-full min-w-[220px] flex-1 flex-col gap-2 rounded-xl bg-white/40 p-3"
               >
                 <input
                   autoFocus
