@@ -92,17 +92,20 @@ test('creating notes persists start_at and scheduled_at and allows updating or c
   const created = await request(token, 'POST', '/api/notes', {
     content: '带起止时间的任务',
     status: 'todo',
+    priority: 'p0',
     start_at: startAt,
     scheduled_at: endAt,
   }, 201)
 
   assert.equal(created.start_at, startAt)
   assert.equal(created.scheduled_at, endAt)
+  assert.equal(created.priority, 'p0')
 
   const list = await request(token, 'GET', '/api/notes')
   assert.equal(list.length, 1)
   assert.equal(list[0].start_at, startAt)
   assert.equal(list[0].scheduled_at, endAt)
+  assert.equal(list[0].priority, 'p0')
 
   const onlyEnd = await request(token, 'POST', '/api/notes', {
     content: '只有结束时间',
@@ -111,11 +114,24 @@ test('creating notes persists start_at and scheduled_at and allows updating or c
   }, 201)
   assert.equal(onlyEnd.start_at, null)
   assert.equal(onlyEnd.scheduled_at, endAt)
+  assert.equal(onlyEnd.priority, null)
 
   const cleared = await request(token, 'PATCH', `/api/notes/${created.id}`, {
     start_at: null,
     scheduled_at: null,
+    priority: 'p1',
   })
   assert.equal(cleared.start_at, null)
   assert.equal(cleared.scheduled_at, null)
+  assert.equal(cleared.priority, 'p1')
+
+  // Batch delete only deletes notes owned by the requesting user
+  const { token: bobToken } = await request(null, 'POST', '/api/auth/register', { username: 'bob', password: 'password123' }, 201)
+  const bobNote = await request(bobToken, 'POST', '/api/notes', { content: 'bob private note', status: 'done' }, 201)
+  const batchRes = await request(token, 'POST', '/api/notes/batch-delete', { ids: [created.id, onlyEnd.id, bobNote.id] })
+  assert.equal(batchRes.deleted, 2)
+  const aliceAfter = await request(token, 'GET', '/api/notes')
+  assert.equal(aliceAfter.length, 0)
+  const bobAfter = await request(bobToken, 'GET', '/api/notes')
+  assert.equal(bobAfter.length, 1)
 })

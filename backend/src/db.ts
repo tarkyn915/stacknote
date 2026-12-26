@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 export type Color = 'auto' | 'yellow' | 'green' | 'blue' | 'pink' | 'purple' | 'teal' | 'orange' | 'red' | 'dark'
+export type Priority = 'p0' | 'p1' | 'p2'
 
 export interface Note {
   id: number
@@ -14,6 +15,7 @@ export interface Note {
   status: string
   group_id: string | null
   tag: string | null
+  priority: Priority | null
   start_at: string | null
   scheduled_at: string | null
   is_archived: boolean
@@ -31,6 +33,7 @@ export interface NoteInput {
   status?: string
   group_id?: string | null
   tag?: string | null
+  priority?: Priority | null
   start_at?: string | null
   scheduled_at?: string | null
   is_archived?: boolean
@@ -106,6 +109,7 @@ export interface User {
 }
 
 export const COLORS: readonly Color[] = ['auto', 'yellow', 'green', 'blue', 'pink', 'purple', 'teal', 'orange', 'red', 'dark']
+export const PRIORITIES: readonly Priority[] = ['p0', 'p1', 'p2']
 export const DEFAULT_TAGS: Tag[] = [
   { id: 'work', name: '工作', color: 'blue' },
   { id: 'life', name: '生活', color: 'pink' },
@@ -131,6 +135,7 @@ db.exec(`
     is_pinned INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'todo',
     tag TEXT,
+    priority TEXT,
     start_at DATETIME,
     scheduled_at DATETIME,
     sort_order INTEGER,
@@ -185,6 +190,7 @@ addColumn('start_at', 'DATETIME')
 addColumn('sort_order', 'INTEGER')
 addColumn('is_archived', 'INTEGER NOT NULL DEFAULT 0')
 addColumn('tag', 'TEXT')
+addColumn('priority', 'TEXT')
 addColumn('completed_at', 'DATETIME')
 addColumn('in_progress', 'INTEGER NOT NULL DEFAULT 0')
 addColumn('user_id', 'INTEGER')
@@ -199,7 +205,13 @@ if (!db.prepare('SELECT 1 FROM meta WHERE key = ?').get('migration:note-color-au
 }
 db.prepare("UPDATE notes SET status = 'todo' WHERE status IS NULL").run()
 
-const toNote = (row: Row): Note => ({ ...row, is_pinned: !!row.is_pinned, is_archived: !!row.is_archived, in_progress: !!row.in_progress })
+const toNote = (row: Row): Note => ({
+  ...row,
+  priority: row.priority && (PRIORITIES as readonly string[]).includes(row.priority) ? row.priority : null,
+  is_pinned: !!row.is_pinned,
+  is_archived: !!row.is_archived,
+  in_progress: !!row.in_progress,
+})
 export const getNote = (uid: number, id: number) => {
   const row = db.prepare('SELECT * FROM notes WHERE id = ? AND user_id = ?').get(id, uid) as Row | undefined
   return row ? toNote(row) : undefined
@@ -232,13 +244,14 @@ export const createNote = (uid: number, input: NoteInput): Note => {
   const status = input.status ?? 'todo'
   const group = getGroups(uid).find((g) => g.id === input.group_id && g.column_id === status)
   const info = db
-    .prepare('INSERT INTO notes (user_id, content, color, status, tag, start_at, scheduled_at, completed_at, group_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .prepare('INSERT INTO notes (user_id, content, color, status, tag, priority, start_at, scheduled_at, completed_at, group_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(
       uid,
       input.content ?? '',
       input.color ?? 'auto',
       status,
       input.tag ?? null,
+      input.priority ?? null,
       input.start_at ?? null,
       input.scheduled_at ?? null,
       done ? new Date().toISOString() : null,
@@ -254,7 +267,7 @@ export const updateNote = (uid: number, id: number, patch: NoteInput): Note | un
   const values: (string | number | null)[] = []
   const statusChanged = patch.status !== undefined && patch.status !== current.status
   const done = getColumns(uid).find((c) => c.id === (patch.status ?? current.status))?.color === 'green'
-  for (const key of ['content', 'color', 'status', 'start_at', 'scheduled_at'] as const) {
+  for (const key of ['content', 'color', 'status', 'priority', 'start_at', 'scheduled_at'] as const) {
     if (patch[key] !== undefined) {
       sets.push(`${key} = ?`)
       values.push(patch[key])
@@ -289,6 +302,16 @@ export const deleteNote = (uid: number, id: number) => db.transaction(() => {
   const deleted = db.prepare('DELETE FROM notes WHERE id = ? AND user_id = ?').run(id, uid).changes > 0
   if (deleted) db.prepare('DELETE FROM notification_logs WHERE note_id = ?').run(id)
   return deleted
+})()
+
+export const deleteNotes = (uid: number, ids: number[]) => db.transaction(() => {
+  if (!ids.length) return 0
+  const marks = ids.map(() => '?').join(',')
+  const owned = (db.prepare(`SELECT id FROM notes WHERE user_id = ? AND id IN (${marks})`).all(uid, ...ids) as { id: number }[]).map((row) => row.id)
+  if (!owned.length) return 0
+  const ownedMarks = owned.map(() => '?').join(',')
+  db.prepare(`DELETE FROM notification_logs WHERE note_id IN (${ownedMarks})`).run(...owned)
+  return db.prepare(`DELETE FROM notes WHERE user_id = ? AND id IN (${ownedMarks})`).run(uid, ...owned).changes
 })()
 
 export const getNotificationSettings = (uid: number): NotificationSettings => {
@@ -401,7 +424,7 @@ export const removeGroup = (uid: number, id: string) => db.transaction(() => {
 
 export const exportUserData = (uid: number): UserBackupData => {
   const rows = db.prepare(`
-    SELECT content, color, is_pinned, status, group_id, tag, start_at, scheduled_at, sort_order,
+    SELECT content, color, is_pinned, status, group_id, tag, priority, start_at, scheduled_at, sort_order,
       is_archived, completed_at, in_progress, created_at, updated_at
     FROM notes WHERE user_id = ? ORDER BY is_archived, sort_order IS NULL, sort_order, id
   `).all(uid) as (Omit<BackupNote, 'is_pinned' | 'is_archived' | 'in_progress'> & {
@@ -412,6 +435,7 @@ export const exportUserData = (uid: number): UserBackupData => {
   return {
     notes: rows.map((row) => ({
       ...row,
+      priority: row.priority && (PRIORITIES as readonly string[]).includes(row.priority) ? row.priority : null,
       is_pinned: !!row.is_pinned,
       is_archived: !!row.is_archived,
       in_progress: !!row.in_progress,
@@ -430,9 +454,9 @@ export const restoreUserData = (uid: number, data: UserBackupData) => db.transac
   saveGroups(uid, data.groups)
   const insert = db.prepare(`
     INSERT INTO notes (
-      user_id, content, color, is_pinned, status, tag, start_at, scheduled_at, sort_order,
+      user_id, content, color, is_pinned, status, tag, priority, start_at, scheduled_at, sort_order,
       is_archived, completed_at, in_progress, created_at, updated_at, group_id
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   for (const note of data.notes) {
     insert.run(
@@ -442,6 +466,7 @@ export const restoreUserData = (uid: number, data: UserBackupData) => db.transac
       note.is_pinned ? 1 : 0,
       note.status,
       note.tag,
+      note.priority ?? null,
       note.start_at,
       note.scheduled_at,
       note.sort_order,

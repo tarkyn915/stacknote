@@ -8,6 +8,7 @@ import {
   Clock,
   Copy,
   CornerUpRight,
+  Flag,
   GripVertical,
   MoreHorizontal,
   Palette,
@@ -25,7 +26,8 @@ import { startTouchDrag } from '../lib/touchDrag'
 import { useCanHover } from '../lib/useCanHover'
 import { formatRange, formatSpan, formatTime, fullTime, parseTime } from '../lib/time'
 import { copyText, toast, uploadImage } from '../lib/toast'
-import { COLORS, COLOR_LIST, noteColors, type Column, type Note, type NoteGroup, type NotePatch, type SaveState, type Tag } from '../types'
+import { COLORS, COLOR_LIST, PRIORITIES, type Column, type Note, type NoteGroup, type NotePatch, type SaveState, type Tag } from '../types'
+import { PriorityPopover } from './PriorityPicker'
 import { SchedulePopover } from './SchedulePicker'
 
 interface Props {
@@ -83,8 +85,10 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
   const pressTarget = useRef<HTMLElement | null>(null)
   const [menu, setMenu] = useState<Menu>(null)
   const [scheduleAnchor, setScheduleAnchor] = useState<HTMLElement | null>(null)
+  const [priorityAnchor, setPriorityAnchor] = useState<HTMLElement | null>(null)
   const moreBtnRef = useRef<HTMLButtonElement>(null)
   const timeBtnRef = useRef<HTMLButtonElement>(null)
+  const priorityBadgeRef = useRef<HTMLButtonElement>(null)
   const [moveTarget, setMoveTarget] = useState<MoveTarget | null>(null)
   const [dragging, setDragging] = useState(false)
   const [focused, setFocused] = useState(false)
@@ -93,9 +97,9 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
   const [overflow, setOverflow] = useState(false)
   const [lightbox, setLightbox] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
-  const { hex, ink } = noteColors(note, columns, tags)
-  const pinkNote = hex === COLORS.pink.hex
   const tag = tags.find((t) => t.id === note.tag)
+  const priorityMeta = note.priority ? PRIORITIES[note.priority] : null
+  const customTint = note.color !== 'auto' ? note.color : null
   const range = formatRange(note.start_at, note.scheduled_at)
   const expired = !!note.scheduled_at && parseTime(note.scheduled_at).getTime() < now
   const clamped = overflow && !expanded && !focused
@@ -331,15 +335,16 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
   return (
     <article
       draggable={boardDrag}
+      data-priority={note.priority ?? undefined}
+      data-tint={customTint ?? undefined}
       onDragStart={boardDrag ? handleDragStart : undefined}
       onDragEnd={() => {
         setDragging(false)
         onDragNote(null)
       }}
-      className={`note ${pinkNote ? 'note-pink' : ''} relative rounded-lg shadow-[0_6px_16px_-6px_rgba(0,0,0,0.25),0_1px_2px_rgba(0,0,0,0.08)] transition-[opacity,box-shadow,background-color] focus-within:shadow-[0_10px_24px_-6px_rgba(0,0,0,0.35),0_1px_2px_rgba(0,0,0,0.1)] ${
-        note.in_progress ? 'ring-2 ring-sky-400' : 'ring-1 ring-white/30'
-      } ${dragging || menu ? 'z-30' : ''} ${dragging ? 'opacity-40 cursor-grabbing' : muted ? 'opacity-80 hover:opacity-100' : ''}`}
-      style={{ backgroundColor: hex, color: ink, ['--note-bg' as string]: hex }}
+      className={`note ${note.is_pinned ? 'note-pinned' : ''} relative rounded-lg transition-[opacity,box-shadow,background-color,border-color] ${
+        note.in_progress ? 'note-in-progress' : ''
+      } ${dragging || menu ? 'z-30' : ''} ${dragging ? 'opacity-40 cursor-grabbing' : muted ? 'opacity-85 hover:opacity-100' : ''}`}
       onMouseLeave={canHover ? () => setMenu(null) : undefined}
       onPointerDown={touchDrag ? handlePointerDown : undefined}
       onPointerMove={touchDrag ? handlePointerMove : undefined}
@@ -355,9 +360,7 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
       <button
         title={done ? '标记为未完成' : '标记为已完成'}
         data-done={done}
-        className={`done-check absolute left-2 top-[31px] z-10 flex h-4 w-4 items-center justify-center rounded-full border-[1.5px] ${
-          done ? 'border-white bg-white/90 text-gray-900' : 'border-white/60 bg-black/10 hover:border-white hover:bg-black/20'
-        }`}
+        className="done-check absolute left-2 top-[31px] z-10 flex h-4 w-4 items-center justify-center rounded-full border-[1.5px]"
         onClick={() => onToggleDone(note.id)}
       >
         {done && <Check size={11} strokeWidth={3} />}
@@ -366,13 +369,39 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
       <div data-handle title={boardDrag ? '拖动到其他列' : touchDrag ? '长按拖动' : undefined} className={`absolute inset-x-0 top-0 z-10 h-8 ${boardDrag && !dragging ? 'cursor-grab' : ''} touch-drag-handle`}>
         {touchDrag && <GripVertical size={14} className="grip-hint pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 opacity-35" />}
         <div className="pointer-events-none absolute left-8 top-2 flex items-center gap-1 text-[10px] leading-none">
+          {priorityMeta && (
+            <button
+              ref={priorityBadgeRef}
+              type="button"
+              title={`事件等级：${priorityMeta.label} ${priorityMeta.name}（点击修改）`}
+              className="priority-badge btn-press pointer-events-auto flex items-center rounded-full px-1.5 py-0.5 font-bold leading-none text-white shadow-sm ring-1 ring-white/25"
+              style={{ backgroundColor: priorityMeta.bg }}
+              onClick={(e) => {
+                e.stopPropagation()
+                setPriorityAnchor(priorityBadgeRef.current)
+              }}
+            >
+              {priorityMeta.label}
+            </button>
+          )}
+          {note.is_pinned && note.group_id && (
+            <span className="pinned-badge flex items-center gap-0.5 rounded-full px-1.5 py-0.5 font-medium">
+              <Pin size={9} fill="currentColor" />
+              置顶
+            </span>
+          )}
           {note.in_progress && (
             <span className="flex items-center gap-1 rounded-full bg-sky-500 px-2 py-0.5 font-medium text-white">
               <span className="progress-dot h-1.5 w-1.5 rounded-full bg-white" />
               进行中
             </span>
           )}
-          {tag && <span className="rounded-full bg-black/15 px-2 py-0.5">{tag.name}</span>}
+          {tag && (
+            <span className="note-tag-pill flex items-center gap-1 rounded-full px-2 py-0.5">
+              <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: COLORS[tag.color].hex }} />
+              {tag.name}
+            </span>
+          )}
         </div>
 
         <div className="card-actions absolute right-1.5 top-1.5 flex items-center gap-0.5">
@@ -420,6 +449,13 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
                   </Item>
                   <Item icon={<Clock size={13} />} onClick={() => (closeMenu(), setScheduleAnchor(moreBtnRef.current))}>
                     时间
+                  </Item>
+                  <Item
+                    icon={<Flag size={13} style={priorityMeta ? { color: priorityMeta.color } : undefined} />}
+                    active={!!priorityMeta}
+                    onClick={() => (closeMenu(), setPriorityAnchor(moreBtnRef.current))}
+                  >
+                    {priorityMeta ? `等级 · ${priorityMeta.label}` : '事件等级'}
                   </Item>
                   <Item icon={<CornerUpRight size={13} />} onClick={() => setMenu('move')}>
                     移至…
@@ -503,14 +539,14 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
                 panel('颜色', (
                   <div className="flex flex-wrap gap-1.5 px-2 py-1.5">
                     <button
-                      title="跟随列"
-                      className={`h-5 w-5 rounded-full bg-gradient-to-br from-amber-400 via-sky-300 to-emerald-500 ring-1 ring-black/10 ${note.color === 'auto' ? 'ring-2 ring-gray-700' : ''}`}
+                      title="默认中性"
+                      className={`h-5 w-5 rounded-full bg-gradient-to-br from-white via-zinc-300 to-zinc-700 ring-1 ring-black/15 ${note.color === 'auto' ? 'ring-2 ring-amber-400' : ''}`}
                       onClick={() => (onPatch(note.id, { color: 'auto' }), closeMenu())}
                     />
                     {COLOR_LIST.map((c) => (
                       <button
                         key={c}
-                        className={`h-5 w-5 rounded-full ring-1 ring-black/10 ${c === note.color ? 'ring-2 ring-gray-700' : ''}`}
+                        className={`h-5 w-5 rounded-full ring-1 ring-black/10 ${c === note.color ? 'ring-2 ring-amber-400' : ''}`}
                         style={{ backgroundColor: COLORS[c].hex }}
                         onClick={() => (onPatch(note.id, { color: c }), closeMenu())}
                       />
@@ -571,7 +607,7 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
             ref={timeBtnRef}
             type="button"
             title="点击修改时间"
-            className={`cursor-pointer rounded px-1 py-0.5 transition-opacity hover:bg-black/10 hover:opacity-100 ${expired ? `!opacity-100 font-medium ${hex === COLORS.dark.hex ? 'text-orange-300' : 'text-orange-700'}` : 'opacity-65'}`}
+            className={`cursor-pointer rounded px-1 py-0.5 transition-opacity hover:bg-black/10 hover:opacity-100 ${expired ? 'note-time-expired !opacity-100 font-medium' : 'opacity-65'}`}
             onClick={() => setScheduleAnchor(timeBtnRef.current)}
           >
             {range}
@@ -608,6 +644,18 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
             setScheduleAnchor(null)
           }}
           onClose={() => setScheduleAnchor(null)}
+        />
+      )}
+
+      {priorityAnchor && (
+        <PriorityPopover
+          anchorEl={priorityAnchor}
+          value={note.priority}
+          onSelect={(next) => {
+            if (next !== note.priority) onPatch(note.id, { priority: next })
+            setPriorityAnchor(null)
+          }}
+          onClose={() => setPriorityAnchor(null)}
         />
       )}
 

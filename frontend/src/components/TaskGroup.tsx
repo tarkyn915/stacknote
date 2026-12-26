@@ -1,6 +1,7 @@
 import { ChevronDown, MoreHorizontal, Plus, X } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from 'react'
-import { COLUMN_MIME, EMPTY_SCHEDULE, type NoteGroup, type NoteSchedule } from '../types'
+import { COLUMN_MIME, EMPTY_SCHEDULE, type NoteGroup, type NoteSchedule, type Priority } from '../types'
+import { PriorityButton } from './PriorityPicker'
 import { ScheduleButton } from './SchedulePicker'
 
 interface Props {
@@ -12,7 +13,7 @@ interface Props {
   onToggle: () => void
   onHover: () => void
   onDrop: (event: DragEvent<HTMLElement>) => void
-  onAdd: (text: string, schedule?: NoteSchedule) => Promise<boolean>
+  onAdd: (text: string, schedule?: NoteSchedule, priority?: Priority | null) => Promise<boolean>
   onRename: (name: string) => void
   onRemove: () => void
   children: ReactNode
@@ -30,9 +31,12 @@ export function TaskGroup({
   const [adding, setAdding] = useState(false)
   const [text, setText] = useState('')
   const [schedule, setSchedule] = useState<NoteSchedule>(EMPTY_SCHEDULE)
+  const [priority, setPriority] = useState<Priority | null>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [priorityOpen, setPriorityOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const input = useRef<HTMLInputElement>(null)
+  const anyPopupOpen = pickerOpen || priorityOpen
 
   if (transition.open !== open) {
     setTransition({ open, present: open || transition.present, settled: false })
@@ -55,16 +59,19 @@ export function TaskGroup({
     setAdding(false)
     setText('')
     setSchedule(EMPTY_SCHEDULE)
+    setPriority(null)
     setPickerOpen(false)
+    setPriorityOpen(false)
   }
 
   const addNote = async (keepOpen: boolean) => {
     if (!text.trim() || saving) return
     setSaving(true)
     try {
-      if (await onAdd(text.trim(), schedule.start_at || schedule.scheduled_at ? schedule : undefined)) {
+      if (await onAdd(text.trim(), schedule.start_at || schedule.scheduled_at ? schedule : undefined, priority)) {
         setText('')
         setSchedule(EMPTY_SCHEDULE)
+        setPriority(null)
         setAdding(keepOpen && document.activeElement === input.current)
       }
     } finally {
@@ -178,7 +185,7 @@ export function TaskGroup({
                     void addNote(false)
                   }}
                   onBlur={(event) => {
-                    if (!pickerOpen && !text.trim() && !schedule.start_at && !schedule.scheduled_at && !event.currentTarget.contains(event.relatedTarget)) {
+                    if (!anyPopupOpen && !text.trim() && !schedule.start_at && !schedule.scheduled_at && !priority && !event.currentTarget.contains(event.relatedTarget)) {
                       cancelAdding()
                     }
                   }}
@@ -190,7 +197,7 @@ export function TaskGroup({
                     onChange={(event) => setText(event.target.value)}
                     onKeyDown={(event) => {
                       if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-                      if (event.key === 'Escape' && !pickerOpen) cancelAdding()
+                      if (event.key === 'Escape' && !anyPopupOpen) cancelAdding()
                       if (event.key === 'Enter') {
                         event.preventDefault()
                         void addNote(true)
@@ -203,6 +210,13 @@ export function TaskGroup({
                       disabled={saving}
                       onChange={setSchedule}
                       onOpenChange={setPickerOpen}
+                      onAfterClose={() => input.current?.focus()}
+                    />
+                    <PriorityButton
+                      value={priority}
+                      disabled={saving}
+                      onChange={setPriority}
+                      onOpenChange={setPriorityOpen}
                       onAfterClose={() => input.current?.focus()}
                     />
                     <div className="ml-auto flex shrink-0 items-center gap-0.5">

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { COLORS, exportUserData, ownsLegacyUploads, restoreUserData, type BackupNote, type Color, type Column, type NoteGroup, type Tag } from './db'
+import { COLORS, PRIORITIES, exportUserData, ownsLegacyUploads, restoreUserData, type BackupNote, type Color, type Column, type NoteGroup, type Priority, type Tag } from './db'
 
 const FORMAT = 'sticky-notes-backup'
 const VERSION = 1
@@ -148,6 +148,7 @@ export const validateUserBackup = (value: unknown): UserBackup => {
       !isColor(item.color) || typeof item.is_pinned !== 'boolean' || typeof item.is_archived !== 'boolean' ||
       typeof item.in_progress !== 'boolean' || typeof item.status !== 'string' || !columnIds.has(item.status) ||
       !(item.tag === null || (typeof item.tag === 'string' && tagIds.has(item.tag))) ||
+      !(item.priority === undefined || item.priority === null || (typeof item.priority === 'string' && (PRIORITIES as readonly string[]).includes(item.priority))) ||
       !(item.group_id === undefined || item.group_id === null || groups.some((group) => group.id === item.group_id && group.column_id === item.status)) ||
       !(item.start_at === null || isDate(item.start_at)) || !(item.scheduled_at === null || isDate(item.scheduled_at)) ||
       !(item.completed_at === null || isDate(item.completed_at)) || !isDate(item.created_at) || !isDate(item.updated_at) ||
@@ -161,6 +162,7 @@ export const validateUserBackup = (value: unknown): UserBackup => {
       status: item.status,
       group_id: typeof item.group_id === 'string' ? item.group_id : null,
       tag: item.tag,
+      priority: typeof item.priority === 'string' ? (item.priority as Priority) : null,
       start_at: item.start_at,
       scheduled_at: item.scheduled_at,
       sort_order: item.sort_order as number | null,

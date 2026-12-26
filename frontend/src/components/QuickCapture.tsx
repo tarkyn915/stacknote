@@ -1,7 +1,8 @@
 import { Send } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { EMPTY_SCHEDULE, type Column, type NoteGroup, type NoteSchedule } from '../types'
+import { EMPTY_SCHEDULE, type Column, type NoteGroup, type NoteSchedule, type Priority } from '../types'
 import { toast, uploadImage } from '../lib/toast'
+import { PriorityButton } from './PriorityPicker'
 import { ScheduleButton } from './SchedulePicker'
 
 interface Props {
@@ -9,7 +10,7 @@ interface Props {
   groups: NoteGroup[]
   initialColumn?: string
   onClose: () => void
-  onSubmit: (status: string, text: string, group: string | null, schedule?: NoteSchedule) => Promise<boolean>
+  onSubmit: (status: string, text: string, group: string | null, schedule?: NoteSchedule, priority?: Priority | null) => Promise<boolean>
 }
 
 export function QuickCapture({ columns, groups, initialColumn, onClose, onSubmit }: Props) {
@@ -17,8 +18,11 @@ export function QuickCapture({ columns, groups, initialColumn, onClose, onSubmit
   const [status, setStatus] = useState(initialColumn ?? columns[0]?.id ?? '')
   const [groupId, setGroupId] = useState('')
   const [schedule, setSchedule] = useState<NoteSchedule>(EMPTY_SCHEDULE)
+  const [priority, setPriority] = useState<Priority | null>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [priorityOpen, setPriorityOpen] = useState(false)
   const [saving, setSaving] = useState(false)
+  const anyPopupOpen = pickerOpen || priorityOpen
   const available = columns.find((column) => column.id === status)?.color === 'green'
     ? [] : groups.filter((group) => group.column_id === status)
   const ref = useRef<HTMLTextAreaElement>(null)
@@ -32,14 +36,14 @@ export function QuickCapture({ columns, groups, initialColumn, onClose, onSubmit
     if (!value || saving) return
     setSaving(true)
     try {
-      if (await onSubmit(status, value, groupId || null, schedule.start_at || schedule.scheduled_at ? schedule : undefined)) onClose()
+      if (await onSubmit(status, value, groupId || null, schedule.start_at || schedule.scheduled_at ? schedule : undefined, priority)) onClose()
     } finally {
       setSaving(false)
     }
   }
 
   return (
-    <div className="modal-backdrop-in fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[2px]" onMouseDown={(e) => !saving && !pickerOpen && e.target === e.currentTarget && onClose()}>
+    <div className="modal-backdrop-in fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[2px]" onMouseDown={(e) => !saving && !anyPopupOpen && e.target === e.currentTarget && onClose()}>
       <div className="modal-panel-in flex w-full min-w-0 max-w-lg flex-col gap-2 rounded-2xl bg-white p-4 text-gray-800 shadow-2xl">
         <textarea
           ref={ref}
@@ -68,7 +72,7 @@ export function QuickCapture({ columns, groups, initialColumn, onClose, onSubmit
               e.preventDefault()
               void submit()
             }
-            if (e.key === 'Escape' && !saving && !pickerOpen) onClose()
+            if (e.key === 'Escape' && !saving && !anyPopupOpen) onClose()
           }}
         />
         <div className="flex flex-wrap items-center gap-2">
@@ -94,6 +98,13 @@ export function QuickCapture({ columns, groups, initialColumn, onClose, onSubmit
             disabled={saving}
             onChange={setSchedule}
             onOpenChange={setPickerOpen}
+            onAfterClose={() => ref.current?.focus()}
+          />
+          <PriorityButton
+            value={priority}
+            disabled={saving}
+            onChange={setPriority}
+            onOpenChange={setPriorityOpen}
             onAfterClose={() => ref.current?.focus()}
           />
           <button disabled={saving || !text.trim()} className="btn-press ml-auto flex shrink-0 items-center gap-1 rounded-full bg-amber-400 px-3 py-1.5 text-xs text-amber-900 hover:bg-amber-300 disabled:opacity-60" onClick={submit}>

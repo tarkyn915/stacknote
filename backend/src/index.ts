@@ -8,6 +8,7 @@ import { hashPassword, signJwt, verifyJwt, verifyPassword } from './auth'
 import {
   COLORS,
   LEAD_MINUTES_OPTIONS,
+  PRIORITIES,
   WEBHOOK_KINDS,
   archiveColumn,
   createNote,
@@ -16,6 +17,7 @@ import {
   deletePushSubscription,
   deleteUser,
   deleteNote,
+  deleteNotes,
   findUser,
   findUserByToken,
   getColumns,
@@ -48,6 +50,7 @@ import {
   type Column,
   type NoteInput,
   type NoteGroup,
+  type Priority,
   type Tag,
   type User,
   type WebhookKind,
@@ -342,6 +345,9 @@ const sanitize = (uid: number, body: unknown): NoteInput => {
   if (typeof src.status === 'string' && src.status.length <= 32) input.status = src.status
   if (src.group_id === null || typeof src.group_id === 'string') input.group_id = src.group_id
   if (src.tag === null || (typeof src.tag === 'string' && getTags(uid).some((t) => t.id === src.tag))) input.tag = src.tag as string | null
+  if (src.priority === null || (typeof src.priority === 'string' && (PRIORITIES as readonly string[]).includes(src.priority))) {
+    input.priority = src.priority as Priority | null
+  }
   for (const key of ['start_at', 'scheduled_at', 'completed_at'] as const) {
     if (src[key] === null || (typeof src[key] === 'string' && !Number.isNaN(Date.parse(src[key])))) input[key] = src[key] as string | null
   }
@@ -380,6 +386,21 @@ app.patch('/api/notes/:id', (req, res) => {
   const note = updateNote(req.user.id, current.id, input)
   if (!note) return res.status(404).json({ error: 'not found' })
   res.json(note)
+})
+
+app.post('/api/notes/batch-delete', (req, res) => {
+  const { ids } = (req.body ?? {}) as { ids?: unknown }
+  if (
+    !Array.isArray(ids) ||
+    ids.length === 0 ||
+    ids.length > 1000 ||
+    !ids.every((id) => Number.isSafeInteger(id) && id > 0)
+  ) {
+    return res.status(400).json({ error: 'bad request' })
+  }
+  const unique = [...new Set(ids as number[])]
+  const deleted = deleteNotes(req.user.id, unique)
+  res.json({ deleted })
 })
 
 app.delete('/api/notes/:id', (req, res) => {

@@ -1,4 +1,4 @@
-import type { Note } from '../types'
+import { priorityRank, type Note } from '../types'
 import { parseTime } from './time'
 
 export interface NoteDay {
@@ -23,5 +23,11 @@ export function groupNotesByDay(notes: Note[], completed: boolean, today = new D
     if (group) group.notes.push(note)
     else groups.set(key, { key, date: new Date(date.getFullYear(), date.getMonth(), date.getDate()), notes: [note] })
   }
-  return [...groups.values()].sort((a, b) => b.date.getTime() - a.date.getTime())
+  const result = [...groups.values()].sort((a, b) => b.date.getTime() - a.date.getTime())
+  if (!completed) {
+    for (const group of result) {
+      group.notes.sort((a, b) => priorityRank(a.priority) - priorityRank(b.priority))
+    }
+  }
+  return result
 }

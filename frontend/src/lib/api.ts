@@ -132,6 +132,7 @@ export const api = {
   update: (id: number, patch: NotePatch, keepalive = false) =>
     request<Note>(`/api/notes/${id}`, 'PATCH', patch, keepalive),
   remove: (id: number, keepalive = false) => request<void>(`/api/notes/${id}`, 'DELETE', undefined, keepalive),
+  batchDelete: (ids: number[]) => request<{ deleted: number }>('/api/notes/batch-delete', 'POST', { ids }),
   reorderNotes: (ids: number[]) => request<void>('/api/notes/order', 'PUT', { ids }),
   groups: async (signal?: AbortSignal) => {
     try { return await request<NoteGroup[]>('/api/groups', 'GET', undefined, false, signal) }

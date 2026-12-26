@@ -1,4 +1,4 @@
-import { ChevronDown, MoreHorizontal, Plus, Search, X } from 'lucide-react'
+import { ChevronDown, MoreHorizontal, Pin, Plus, Search, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { AccountModal, type AccountTab, type Preferences } from './components/AccountModal'
@@ -23,8 +23,8 @@ import { checkForegroundReminders } from './lib/notify'
 import { subscribeToast, toast } from './lib/toast'
 import { formatStackDay } from './lib/time'
 import { useCanHover } from './lib/useCanHover'
-import type { Column, Note, NoteGroup, NotePatch, NoteSchedule, NotificationSettings, SaveState, Tag, User } from './types'
-import { COLUMN_MIME, COLORS, pickState } from './types'
+import type { Column, Note, NoteGroup, NotePatch, NoteSchedule, NotificationSettings, Priority, SaveState, Tag, User } from './types'
+import { COLUMN_MIME, COLORS, PRIORITIES, pickState } from './types'
 
 type Phase = 'checking' | 'login' | 'ready' | 'offline'
 
@@ -502,12 +502,13 @@ export default function App() {
     noticeTimer.current = setTimeout(() => setNotice(''), 2000)
   }
 
-  const create = async (status = columns[0]?.id, content = '', group_id: string | null = null, schedule?: NoteSchedule) => {
+  const create = async (status = columns[0]?.id, content = '', group_id: string | null = null, schedule?: NoteSchedule, priority?: Priority | null) => {
     try {
       const note = await api.create({
         status,
         content,
         group_id,
+        ...(priority ? { priority } : {}),
         ...(schedule?.start_at ? { start_at: schedule.start_at } : {}),
         ...(schedule?.scheduled_at ? { scheduled_at: schedule.scheduled_at } : {}),
       })
@@ -598,9 +599,21 @@ export default function App() {
     const before = [...notesRef.current]
     mutate()
     const undo = () => {
-      setNotes(before.filter((n) => !pendingDeletes.current.has(n.id)))
+      const restored = before.filter((n) => !pendingDeletes.current.has(n.id))
+      const beforeCards = snapshotCards()
+      flushSync(() => setNotes(restored))
+      flipCards(beforeCards, null)
+      const affectedCols = new Set<string>()
       for (const n of before) {
-        if (ids.includes(n.id)) send(n.id, pickState(n))
+        if (ids.includes(n.id)) {
+          send(n.id, pickState(n))
+          const col = columnOf(n)
+          if (col) affectedCols.add(col)
+        }
+      }
+      for (const col of affectedCols) {
+        const order = idsIn(restored, col)
+        if (order.length) api.reorderNotes(order).catch(() => {})
       }
     }
     toast(label, undo)
@@ -613,6 +626,7 @@ export default function App() {
     if (b.in_progress !== undefined) return b.in_progress ? '已标记进行中' : '已取消进行中'
     if (b.is_pinned !== undefined) return b.is_pinned ? '已置顶' : '已取消置顶'
     if (b.is_archived !== undefined) return b.is_archived ? '已归档' : '已恢复'
+    if (b.priority !== undefined) return b.priority ? `已设为 ${PRIORITIES[b.priority].label}` : '已清除事件等级'
     if (b.tag !== undefined) return '已更新标签'
     return ''
   }
@@ -624,18 +638,33 @@ export default function App() {
       optimistic = { ...body, group_id: body.group_id ?? null, ...(completed ? { in_progress: false, is_pinned: false } : {}) }
     }
     const apply = () => {
-      setNotes((ns) => {
-        const index = ns.findIndex((n) => n.id === id)
-        if (index < 0) return ns
-        const next = ns.filter((n) => n.id !== id)
-        const completed = optimistic.status ? columns.find((c) => c.id === optimistic.status)?.color === 'green' : undefined
-        const statusChanged = optimistic.status !== undefined && optimistic.status !== ns[index].status
-        const note = { ...ns[index], ...optimistic, ...(statusChanged && optimistic.completed_at === undefined ? { completed_at: completed ? new Date().toISOString() : null } : {}) }
-        const at = body.is_pinned === undefined && body.status === undefined ? index : note.is_pinned ? 0 : next.findIndex((n) => !n.is_pinned)
-        next.splice(at < 0 ? next.length : at, 0, note)
-        return next
-      })
+      const beforeCards = body.is_pinned !== undefined || body.priority !== undefined ? snapshotCards() : null
+      let reorderedIds: number[] | null = null
+      const commitState = () => {
+        setNotes((ns) => {
+          const index = ns.findIndex((n) => n.id === id)
+          if (index < 0) return ns
+          const next = ns.filter((n) => n.id !== id)
+          const completed = optimistic.status ? columns.find((c) => c.id === optimistic.status)?.color === 'green' : undefined
+          const statusChanged = optimistic.status !== undefined && optimistic.status !== ns[index].status
+          const note = { ...ns[index], ...optimistic, ...(statusChanged && optimistic.completed_at === undefined ? { completed_at: completed ? new Date().toISOString() : null } : {}) }
+          const at = body.is_pinned === undefined && body.status === undefined ? index : note.is_pinned ? 0 : next.findIndex((n) => !n.is_pinned)
+          next.splice(at < 0 ? next.length : at, 0, note)
+          if (body.is_pinned !== undefined) {
+            const col = columnOf(note)
+            if (col) reorderedIds = idsIn(next, col)
+          }
+          return next
+        })
+      }
+      if (beforeCards) {
+        flushSync(commitState)
+        flipCards(beforeCards, null)
+      } else {
+        commitState()
+      }
       send(id, body)
+      if (reorderedIds) api.reorderNotes(reorderedIds).catch(() => {})
     }
     const label = undoLabel(body)
     if (label) withUndo(label, [id], apply)
@@ -689,6 +718,29 @@ export default function App() {
       setNotes((ns) => ns.filter((n) => columnOf(n) !== col.id))
       api.archiveColumn(col.id).catch(() => flash('归档失败'))
     })
+  }
+
+  const deleteDayNotes = async (label: string, ids: number[]) => {
+    if (!ids.length) return
+    writeVersion.current += 1
+    const idSet = new Set(ids)
+    for (const id of ids) {
+      clearTimeout(timers.current.get(id))
+      timers.current.delete(id)
+      clearTimeout(savedTimers.current.get(id))
+      savedTimers.current.delete(id)
+      queued.current.delete(id)
+      setSaveState(id)
+    }
+    const snapshot = notesRef.current
+    setNotes((list) => list.filter((n) => !idSet.has(n.id)))
+    try {
+      await api.batchDelete(ids)
+      toast(`已删除 ${label} 的 ${ids.length} 项`)
+    } catch {
+      setNotes(snapshot)
+      toast('删除失败，请重试')
+    }
   }
 
   const restoreNote = (id: number) => api.update(id, { is_archived: false }).then((n) => setNotes((ns) => [...ns, n]), () => flash('恢复失败'))
@@ -904,7 +956,11 @@ export default function App() {
     const src = idsIn(ns, from).filter((x) => x !== id)
     const dst = (from === to ? src : idsIn(ns, to)).filter((x) => x !== id)
     if (target !== undefined && !dst.includes(target)) return
-    dst.splice(target === undefined ? dst.length : dst.indexOf(target) + (before ? 0 : 1), 0, id)
+    const completedTarget = columns.find((c) => c.id === to)?.color === 'green'
+    const insertAt = target === undefined
+      ? (dragged.is_pinned && !completedTarget ? 0 : dst.length)
+      : dst.indexOf(target) + (before ? 0 : 1)
+    dst.splice(insertAt, 0, id)
     const seqs: Record<string, number[]> = from === to ? { [to]: dst } : { [from]: src, [to]: dst }
     const byId = new Map(ns.map((n) => [n.id, n]))
     const done = new Set<string>()
@@ -976,7 +1032,12 @@ export default function App() {
       data-note-id={note.id}
       className={`relative ${dragNote && dropTarget?.col === colId && dropTarget.target === note.id ? (dropTarget.before ? 'drop-before' : 'drop-after') : ''}`}
       onDragOver={(e) => {
-        if (!dragNote || dragNote.id === note.id || note.is_pinned) return
+        if (!dragNote || dragNote.id === note.id) return
+        const dragged = notesRef.current.find((x) => x.id === dragNote.id)
+        if (!dragged) return
+        const sameGroup = columnOf(dragged) === colId && (dragged.group_id ?? null) === (note.group_id ?? null)
+        if (!dragged.is_pinned && note.is_pinned) return
+        if (dragged.is_pinned && !note.is_pinned && sameGroup) return
         e.preventDefault()
         e.stopPropagation()
         const rect = e.currentTarget.getBoundingClientRect()
@@ -1045,7 +1106,7 @@ export default function App() {
           onArchive={() => archiveColumn(col)}
           done={col.color === 'green'}
           hideHeader={mobile}
-          onAdd={(text, schedule) => create(col.id, text, null, schedule)}
+          onAdd={(text, schedule, priority) => create(col.id, text, null, schedule, priority)}
           onAddGroup={(name) => addGroup(col, name)}
           allGroupsClosed={ids.length > 1 ? allClosed : undefined}
           onToggleGroups={() => setGroupsClosed(ids, !allClosed)}
@@ -1065,7 +1126,9 @@ export default function App() {
     const completed = column.color === 'green'
     const dayAccent = COLORS[column.color].hex
     const currentDay = new Date(today)
-    const days = groupNotesByDay(notes, completed, currentDay)
+    const pinnedNotes = completed ? [] : notes.filter((n) => n.is_pinned)
+    const regularNotes = completed ? notes : notes.filter((n) => !n.is_pinned)
+    const days = groupNotesByDay(regularNotes, completed, currentDay)
     const history = completed ? days : []
     const current = completed ? [] : days
     const isOpen = (key: string) => q ? !searchClosedDays.has(key) : expandedDays.has(key)
@@ -1075,7 +1138,7 @@ export default function App() {
           <TaskGroup key={group.id} group={group} count={groupedNotes.length} open={!collapsed.has(group.id)} dragging={!!dragNote}
             highlighted={highlightedArea?.col === colId && highlightedArea.group === group.id}
             onToggle={() => setGroupsClosed([group.id], !collapsed.has(group.id))} onHover={() => setTarget(colId, undefined, true, group.id)} onDrop={dropIn(column, group.id)}
-            onAdd={(text, schedule) => create(colId, text, group.id, schedule)} onRename={(name) => renameGroup(group, name)} onRemove={() => removeGroup(group)}>
+            onAdd={(text, schedule, priority) => create(colId, text, group.id, schedule, priority)} onRename={(name) => renameGroup(group, name)} onRemove={() => removeGroup(group)}>
             {groupedNotes.map(renderNote)}
           </TaskGroup>
       )),
@@ -1088,6 +1151,18 @@ export default function App() {
         }} onDrop={(event) => { event.stopPropagation(); event.preventDefault(); dropIn(column, null)(event) }}>
           <span>未分组</span><span>{notes.length} 项</span>
         </div>,
+      ] : []),
+      ...(pinnedNotes.length ? [
+        <section key="pinned" className="day-section pinned-section">
+          <h2 className="day-section-heading pinned-section-heading">
+            <span className="pinned-section-title">
+              <Pin size={11} fill="currentColor" aria-hidden="true" />
+              已置顶
+            </span>
+            <span className="day-section-count">{pinnedNotes.length}项置顶</span>
+          </h2>
+          <div className="day-task-list">{pinnedNotes.map(renderNote)}</div>
+        </section>,
       ] : []),
       ...current.map((group) => (
         <section key={group.key} className={`day-section ${group.key === today ? 'day-today' : ''}`} style={{ ['--day-accent' as string]: dayAccent }}>
@@ -1114,6 +1189,7 @@ export default function App() {
                   if (!next.delete(key)) next.add(key)
                   return next
                 })}
+                onDeleteDay={q ? undefined : () => deleteDayNotes(formatStackDay(group.date, currentDay), group.notes.map((n) => n.id))}
                 renderNote={renderNote}
               />
             )

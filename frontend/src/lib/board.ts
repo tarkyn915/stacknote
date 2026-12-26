@@ -1,4 +1,4 @@
-import type { Column, Note, NoteGroup } from '../types'
+import { priorityRank, type Column, type Note, type NoteGroup } from '../types'
 
 interface GroupView {
   group: NoteGroup
@@ -38,8 +38,14 @@ export function boardColumns(columns: Column[], groups: NoteGroup[], notes: Note
     target.push(note)
     view.count++
   }
-  if (query) {
-    for (const view of views.values()) {
+  for (const view of views.values()) {
+    for (const entry of view.groups) {
+      entry.notes.sort((a, b) => {
+        if (a.is_pinned !== b.is_pinned) return a.is_pinned ? -1 : 1
+        return a.is_pinned ? 0 : priorityRank(a.priority) - priorityRank(b.priority)
+      })
+    }
+    if (query) {
       view.groups = view.groups.filter((entry) => entry.matchesName || entry.notes.length)
     }
   }

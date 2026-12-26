@@ -1,8 +1,9 @@
 import { Archive, ChevronsDownUp, ChevronsUpDown, FolderPlus, Plus, X } from 'lucide-react'
 import { useRef, useState, type DragEvent, type ReactNode } from 'react'
-import { COLUMN_MIME, COLORS, COLOR_LIST, EMPTY_SCHEDULE, type Column, type NoteSchedule } from '../types'
+import { COLUMN_MIME, COLORS, COLOR_LIST, EMPTY_SCHEDULE, type Column, type NoteSchedule, type Priority } from '../types'
 import { startGhost } from '../lib/ghost'
 import { useCanHover } from '../lib/useCanHover'
+import { PriorityButton } from './PriorityPicker'
 import { ScheduleButton } from './SchedulePicker'
 
 interface Props {
@@ -22,7 +23,7 @@ interface Props {
   onColor: (color: Column['color']) => void
   onRemove: () => void
   onArchive: () => void
-  onAdd: (text: string, schedule?: NoteSchedule) => Promise<boolean> | void
+  onAdd: (text: string, schedule?: NoteSchedule, priority?: Priority | null) => Promise<boolean> | void
   onAddGroup: (name: string) => Promise<boolean>
   allGroupsClosed?: boolean
   onToggleGroups?: () => void
@@ -44,19 +45,24 @@ export function BoardColumn({
   const [draft, setDraft] = useState(column.name)
   const [text, setText] = useState('')
   const [schedule, setSchedule] = useState<NoteSchedule>(EMPTY_SCHEDULE)
+  const [priority, setPriority] = useState<Priority | null>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [priorityOpen, setPriorityOpen] = useState(false)
   const [savingNote, setSavingNote] = useState(false)
   const noteInputRef = useRef<HTMLInputElement>(null)
   const [groupName, setGroupName] = useState('')
   const [addingGroup, setAddingGroup] = useState(false)
   const [savingGroup, setSavingGroup] = useState(false)
+  const anyPopupOpen = pickerOpen || priorityOpen
 
   const closeNoteForm = () => {
     if (savingNote) return
     setAdding(false)
     setText('')
     setSchedule(EMPTY_SCHEDULE)
+    setPriority(null)
     setPickerOpen(false)
+    setPriorityOpen(false)
   }
 
   const submitNote = async () => {
@@ -64,12 +70,14 @@ export function BoardColumn({
     if (!value || savingNote) return
     setSavingNote(true)
     try {
-      const ok = await onAdd(value, schedule.start_at || schedule.scheduled_at ? schedule : undefined)
+      const ok = await onAdd(value, schedule.start_at || schedule.scheduled_at ? schedule : undefined, priority)
       if (ok !== false) {
         setAdding(false)
         setText('')
         setSchedule(EMPTY_SCHEDULE)
+        setPriority(null)
         setPickerOpen(false)
+        setPriorityOpen(false)
       }
     } finally {
       setSavingNote(false)
@@ -193,7 +201,36 @@ export function BoardColumn({
                 <button title="一键归档此列" className={`col-btn hover:text-gray-700 ${canHover ? 'hidden group-hover:block' : ''}`} onClick={onArchive}>
                   <Archive size={14} />
                 </button>
-                <button title="在此列新建便签" className="col-btn hover:text-gray-700" onClick={() => setAdding(true)}>
+                {allGroupsClosed !== undefined && onToggleGroups && (
+                  <button
+                    title={allGroupsClosed ? '全部展开分组' : '全部收起分组'}
+                    aria-label={allGroupsClosed ? '全部展开分组' : '全部收起分组'}
+                    className="col-btn hover:text-gray-700"
+                    onClick={onToggleGroups}
+                  >
+                    {allGroupsClosed ? <ChevronsUpDown size={14} /> : <ChevronsDownUp size={14} />}
+                  </button>
+                )}
+                <button
+                  title="新建分组"
+                  aria-label="新建分组"
+                  className="col-btn hover:text-gray-700"
+                  onClick={() => {
+                    if (adding) closeNoteForm()
+                    setAddingGroup(true)
+                  }}
+                >
+                  <FolderPlus size={14} />
+                </button>
+                <button
+                  title="在此列新建便签"
+                  aria-label="在此列新建便签"
+                  className="col-btn hover:text-gray-700"
+                  onClick={() => {
+                    if (addingGroup) closeGroupForm()
+                    setAdding(true)
+                  }}
+                >
                   <Plus size={14} />
                 </button>
               </>
@@ -226,7 +263,7 @@ export function BoardColumn({
             <button type="submit" disabled={savingGroup || !groupName.trim()} className="group-submit">创建</button>
             <button type="button" disabled={savingGroup} aria-label="取消新建分组" className="group-icon-btn" onClick={closeGroupForm}><X size={15} /></button>
           </form>
-        ) : (
+        ) : hideHeader ? (
           <div className="mb-2 flex shrink-0 items-center justify-between gap-1">
             <button className="group-tool-btn" onClick={() => setAddingGroup(true)}>
               <FolderPlus size={14} />新建分组
@@ -238,7 +275,7 @@ export function BoardColumn({
               </button>
             )}
           </div>
-      ))}
+        ) : null)}
       <div className="flex min-h-24 flex-1 flex-col gap-3 px-0.5 pb-0.5 board-scroll min-h-0 overflow-y-auto">
         {adding && (
           <form
@@ -248,7 +285,7 @@ export function BoardColumn({
               void submitNote()
             }}
             onBlur={(e) => {
-              if (!pickerOpen && !text.trim() && !schedule.start_at && !schedule.scheduled_at && !e.currentTarget.contains(e.relatedTarget)) {
+              if (!anyPopupOpen && !text.trim() && !schedule.start_at && !schedule.scheduled_at && !priority && !e.currentTarget.contains(e.relatedTarget)) {
                 closeNoteForm()
               }
             }}
@@ -263,7 +300,7 @@ export function BoardColumn({
               onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
-                if (e.key === 'Escape' && !pickerOpen) closeNoteForm()
+                if (e.key === 'Escape' && !anyPopupOpen) closeNoteForm()
               }}
             />
             <div className="flex flex-wrap items-center gap-1.5 border-t border-gray-100 pt-1.5">
@@ -272,6 +309,13 @@ export function BoardColumn({
                 disabled={savingNote}
                 onChange={setSchedule}
                 onOpenChange={setPickerOpen}
+                onAfterClose={() => noteInputRef.current?.focus()}
+              />
+              <PriorityButton
+                value={priority}
+                disabled={savingNote}
+                onChange={setPriority}
+                onOpenChange={setPriorityOpen}
                 onAfterClose={() => noteInputRef.current?.focus()}
               />
               <div className="ml-auto flex shrink-0 items-center gap-1">

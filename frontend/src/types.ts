@@ -1,5 +1,17 @@
 export type Color = 'auto' | 'yellow' | 'green' | 'blue' | 'pink' | 'purple' | 'teal' | 'orange' | 'red' | 'dark'
 export type Paint = Exclude<Color, 'auto'>
+export type Priority = 'p0' | 'p1' | 'p2'
+
+export const PRIORITIES: Record<Priority, { label: string; name: string; color: string; bg: string; rank: number }> = {
+  p0: { label: 'P0', name: '紧急', color: '#EF4444', bg: '#DC2626', rank: 0 },
+  p1: { label: 'P1', name: '高优', color: '#F97316', bg: '#EA580C', rank: 1 },
+  p2: { label: 'P2', name: '普通', color: '#3B82F6', bg: '#2563EB', rank: 2 },
+}
+
+export const PRIORITY_LIST: Priority[] = ['p0', 'p1', 'p2']
+
+export const priorityRank = (priority: Priority | null | undefined) =>
+  priority && priority in PRIORITIES ? PRIORITIES[priority].rank : 99
 
 export interface Note {
   id: number
@@ -9,6 +21,7 @@ export interface Note {
   status: string
   group_id: string | null
   tag: string | null
+  priority: Priority | null
   start_at: string | null
   scheduled_at: string | null
   is_archived: boolean
@@ -19,7 +32,7 @@ export interface Note {
 }
 
 export type NotePatch = Partial<
-  Pick<Note, 'content' | 'color' | 'is_pinned' | 'status' | 'group_id' | 'tag' | 'start_at' | 'scheduled_at' | 'is_archived' | 'in_progress' | 'completed_at'>
+  Pick<Note, 'content' | 'color' | 'is_pinned' | 'status' | 'group_id' | 'tag' | 'priority' | 'start_at' | 'scheduled_at' | 'is_archived' | 'in_progress' | 'completed_at'>
 >
 
 export interface NoteSchedule {
@@ -103,6 +116,7 @@ export const pickState = (n: Note): NotePatch => ({
   in_progress: n.in_progress,
   is_archived: n.is_archived,
   tag: n.tag,
+  priority: n.priority,
 })
 
 export const noteColors = (note: Note, columns: Column[], tags: Tag[]) => {
