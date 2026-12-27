@@ -61,13 +61,24 @@ const swallow = (event: Event) => {
   event.stopPropagation()
 }
 
-const stop = () => {
+const stop = (dropped = false) => {
   window.removeEventListener('pointermove', move, true)
   window.removeEventListener('pointerup', up, true)
   window.removeEventListener('pointercancel', cancel, true)
-  ghost?.remove()
+  const current = ghost
   ghost = null
   origin = null
+  if (current) {
+    if (dropped) {
+      current.remove()
+    } else {
+      current.style.transition = 'opacity 300ms ease-out'
+      current.style.opacity = '0'
+      const cleanup = () => current.remove()
+      current.addEventListener('transitionend', cleanup, { once: true })
+      setTimeout(cleanup, 360)
+    }
+  }
   // The click that follows pointerup arrives after cleanup, so release the guard on the next tick.
   setTimeout(() => {
     window.removeEventListener('click', swallow, true)
@@ -93,12 +104,12 @@ function up(event: PointerEvent) {
   touchDragState.active = true
   place()
   emit('drop', hit(lastX, lastY), lastX, lastY)
-  stop()
+  stop(true)
 }
 
 function cancel() {
   touchDragState.active = false
-  stop()
+  stop(false)
 }
 
 // Turns a long press into the dragover/drop stream the desktop path already handles.
@@ -117,11 +128,20 @@ export function startTouchDrag(el: HTMLElement, event: PointerEvent, onEnd: () =
   lastY = event.clientY
   origin = el
   ghost = el.cloneNode(true) as HTMLElement
-  ghost.className = 'drag-ghost'
-  ghost.style.cssText = `${el.style.cssText};width:${rect.width}px;height:${rect.height}px;background-color:${getComputedStyle(el).backgroundColor}`
-  ghost.style.opacity = '0.85'
+  ghost.removeAttribute('data-dragging')
+  ghost.classList.remove('opacity-40', 'cursor-grabbing', 'note-landed', 'z-30')
+  ghost.classList.add('drag-ghost')
+  ghost.style.width = `${rect.width}px`
+  ghost.style.height = `${rect.height}px`
+  ghost.style.backgroundColor = getComputedStyle(el).backgroundColor
+  ghost.style.transition = 'opacity 260ms ease-out'
+  ghost.style.opacity = '0.15'
   document.body.appendChild(ghost)
   place()
+  const activeGhost = ghost
+  requestAnimationFrame(() => {
+    if (ghost === activeGhost) activeGhost.style.opacity = '0.9'
+  })
   suppressClick = true
 
   window.addEventListener('pointermove', move, { capture: true, passive: false })

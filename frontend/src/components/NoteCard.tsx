@@ -9,6 +9,7 @@ import {
   Copy,
   CornerUpRight,
   Flag,
+  Folder,
   GripVertical,
   MoreHorizontal,
   Palette,
@@ -98,6 +99,7 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
   const [lightbox, setLightbox] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
   const tag = tags.find((t) => t.id === note.tag)
+  const noteGroup = note.group_id ? groups.find((g) => g.id === note.group_id && g.column_id === note.status) : undefined
   const priorityMeta = note.priority ? PRIORITIES[note.priority] : null
   const customTint = note.color !== 'auto' ? note.color : null
   const range = formatRange(note.start_at, note.scheduled_at)
@@ -217,7 +219,7 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
     if (!dragOk.current) return e.preventDefault()
     e.dataTransfer.setData('text/plain', String(note.id))
     e.dataTransfer.effectAllowed = 'move'
-    startGhost(e, e.currentTarget, 8)
+    startGhost(e, e.currentTarget, 6)
     setDragging(true)
     onDragNote(note.id)
   }
@@ -337,14 +339,15 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
       draggable={boardDrag}
       data-priority={note.priority ?? undefined}
       data-tint={customTint ?? undefined}
+      data-dragging={dragging || undefined}
       onDragStart={boardDrag ? handleDragStart : undefined}
       onDragEnd={() => {
         setDragging(false)
         onDragNote(null)
       }}
-      className={`note ${note.is_pinned ? 'note-pinned' : ''} relative rounded-lg transition-[opacity,box-shadow,background-color,border-color] ${
+      className={`note ${note.is_pinned ? 'note-pinned' : ''} relative rounded-lg transition-[opacity,transform,box-shadow,background-color,border-color] duration-300 ${
         note.in_progress ? 'note-in-progress' : ''
-      } ${dragging || menu ? 'z-30' : ''} ${dragging ? 'opacity-40 cursor-grabbing' : muted ? 'opacity-85 hover:opacity-100' : ''}`}
+      } ${dragging || menu ? 'z-30' : ''} ${dragging ? 'cursor-grabbing' : muted ? 'opacity-85 hover:opacity-100' : ''}`}
       onMouseLeave={canHover ? () => setMenu(null) : undefined}
       onPointerDown={touchDrag ? handlePointerDown : undefined}
       onPointerMove={touchDrag ? handlePointerMove : undefined}
@@ -384,10 +387,10 @@ export function NoteCard({ note, columns, tags, groups = [], saveState, autoFocu
               {priorityMeta.label}
             </button>
           )}
-          {note.is_pinned && note.group_id && (
-            <span className="pinned-badge flex items-center gap-0.5 rounded-full px-1.5 py-0.5 font-medium">
-              <Pin size={9} fill="currentColor" />
-              置顶
+          {note.is_pinned && noteGroup && (
+            <span className="note-tag-pill flex items-center gap-1 rounded-full px-1.5 py-0.5 opacity-85">
+              <Folder size={9} />
+              {noteGroup.name}
             </span>
           )}
           {note.in_progress && (

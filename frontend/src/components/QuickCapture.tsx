@@ -89,7 +89,7 @@ export function QuickCapture({ columns, groups, initialColumn, onClose, onSubmit
           {available.length > 0 && (
             <select aria-label="分组" disabled={saving} value={groupId} onChange={(e) => setGroupId(e.target.value)}
               className="min-w-0 rounded bg-gray-100 px-2 py-1 text-xs text-gray-600 outline-none">
-              <option value="">未分组</option>
+              <option value="">默认分类</option>
               {available.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
             </select>
           )}

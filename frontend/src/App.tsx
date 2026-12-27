@@ -1035,13 +1035,16 @@ export default function App() {
         if (!dragNote || dragNote.id === note.id) return
         const dragged = notesRef.current.find((x) => x.id === dragNote.id)
         if (!dragged) return
-        const sameGroup = columnOf(dragged) === colId && (dragged.group_id ?? null) === (note.group_id ?? null)
+        const sameColumn = columnOf(dragged) === colId
         if (!dragged.is_pinned && note.is_pinned) return
-        if (dragged.is_pinned && !note.is_pinned && sameGroup) return
+        if (dragged.is_pinned && !note.is_pinned && sameColumn) return
         e.preventDefault()
         e.stopPropagation()
         const rect = e.currentTarget.getBoundingClientRect()
-        setTarget(colId, note.id, e.clientY < rect.top + rect.height / 2, note.group_id ?? null)
+        const targetGroup = dragged.is_pinned && note.is_pinned && sameColumn
+          ? (dragged.group_id ?? null)
+          : (note.group_id ?? null)
+        setTarget(colId, note.id, e.clientY < rect.top + rect.height / 2, targetGroup)
       }}
     >
       <NoteCard
@@ -1077,6 +1080,10 @@ export default function App() {
   const searchColumn = board.find((view) => view.column.id === searchTab)
   const suggestedColumn = normalColumn && hasResults(normalColumn) ? normalColumn : board.find(hasResults)
   const activeColumn = q ? searchColumn ?? suggestedColumn ?? normalColumn : normalColumn
+
+  const desktopSlots = mobile ? 0 : board.length + (adding ? 1 : 0)
+  const desktopMinWidth = desktopSlots > 0 ? desktopSlots * 300 + Math.max(0, desktopSlots - 1) * 16 + 40 : undefined
+  const desktopMaxWidth = desktopSlots > 0 ? desktopSlots * 500 + Math.max(0, desktopSlots - 1) * 16 + 40 : undefined
 
   const renderColumn = (view: ColumnView) => {
     const { column: col, count } = view
@@ -1120,38 +1127,18 @@ export default function App() {
   const pendingIn = (colId: string) =>
     pendingNotes.filter((p) => columnOf(p.note) === colId)
 
-  const cardsIn = ({ column, groups: customGroups, ungrouped: notes, hasGroups }: ColumnView) => {
+  const cardsIn = ({ column, pinned: pinnedNotes, groups: customGroups, ungrouped: regularNotes, hasGroups }: ColumnView) => {
     const colId = column.id
     const renderNote = card(colId)
     const completed = column.color === 'green'
     const dayAccent = COLORS[column.color].hex
     const currentDay = new Date(today)
-    const pinnedNotes = completed ? [] : notes.filter((n) => n.is_pinned)
-    const regularNotes = completed ? notes : notes.filter((n) => !n.is_pinned)
     const days = groupNotesByDay(regularNotes, completed, currentDay)
     const history = completed ? days : []
     const current = completed ? [] : days
     const isOpen = (key: string) => q ? !searchClosedDays.has(key) : expandedDays.has(key)
     const setDays = q ? setSearchClosedDays : setExpandedDays
     const items = [
-      ...customGroups.map(({ group, notes: groupedNotes }) => (
-          <TaskGroup key={group.id} group={group} count={groupedNotes.length} open={!collapsed.has(group.id)} dragging={!!dragNote}
-            highlighted={highlightedArea?.col === colId && highlightedArea.group === group.id}
-            onToggle={() => setGroupsClosed([group.id], !collapsed.has(group.id))} onHover={() => setTarget(colId, undefined, true, group.id)} onDrop={dropIn(column, group.id)}
-            onAdd={(text, schedule, priority) => create(colId, text, group.id, schedule, priority)} onRename={(name) => renameGroup(group, name)} onRemove={() => removeGroup(group)}>
-            {groupedNotes.map(renderNote)}
-          </TaskGroup>
-      )),
-      ...(hasGroups && (notes.length || dragNote) ? [
-        <div key="ungrouped" className="flex min-h-8 items-center justify-between rounded px-1 text-[11px] text-gray-400" onDragOver={(event) => {
-          if (!dragNote) return
-          event.preventDefault()
-          event.stopPropagation()
-          setTarget(colId)
-        }} onDrop={(event) => { event.stopPropagation(); event.preventDefault(); dropIn(column, null)(event) }}>
-          <span>未分组</span><span>{notes.length} 项</span>
-        </div>,
-      ] : []),
       ...(pinnedNotes.length ? [
         <section key="pinned" className="day-section pinned-section">
           <h2 className="day-section-heading pinned-section-heading">
@@ -1163,6 +1150,24 @@ export default function App() {
           </h2>
           <div className="day-task-list">{pinnedNotes.map(renderNote)}</div>
         </section>,
+      ] : []),
+      ...customGroups.map(({ group, notes: groupedNotes }) => (
+          <TaskGroup key={group.id} group={group} count={groupedNotes.length} open={!collapsed.has(group.id)} dragging={!!dragNote}
+            highlighted={highlightedArea?.col === colId && highlightedArea.group === group.id}
+            onToggle={() => setGroupsClosed([group.id], !collapsed.has(group.id))} onHover={() => setTarget(colId, undefined, true, group.id)} onDrop={dropIn(column, group.id)}
+            onAdd={(text, schedule, priority) => create(colId, text, group.id, schedule, priority)} onRename={(name) => renameGroup(group, name)} onRemove={() => removeGroup(group)}>
+            {groupedNotes.map(renderNote)}
+          </TaskGroup>
+      )),
+      ...(hasGroups && (regularNotes.length || dragNote) ? [
+        <div key="ungrouped" className="flex min-h-8 items-center justify-between rounded px-1 text-[11px] text-gray-400" onDragOver={(event) => {
+          if (!dragNote) return
+          event.preventDefault()
+          event.stopPropagation()
+          setTarget(colId)
+        }} onDrop={(event) => { event.stopPropagation(); event.preventDefault(); dropIn(column, null)(event) }}>
+          <span>默认分类</span><span>{regularNotes.length} 项</span>
+        </div>,
       ] : []),
       ...current.map((group) => (
         <section key={group.key} className={`day-section ${group.key === today ? 'day-today' : ''}`} style={{ ['--day-accent' as string]: dayAccent }}>
@@ -1367,8 +1372,11 @@ export default function App() {
         </div>
       </header>
 
-      <main className={`min-h-0 flex-1 overflow-y-hidden px-4 pb-[max(calc(env(safe-area-inset-bottom)+0.5rem),1rem)] ${mobile ? 'overflow-x-hidden' : 'overflow-x-auto'}`}>
-        <div className={`mx-auto h-full w-full max-w-[1600px] ${mobile ? 'min-w-0' : ''}`}>
+      <main className={`min-h-0 flex-1 overflow-y-hidden pb-[max(calc(env(safe-area-inset-bottom)+0.5rem),1rem)] ${mobile ? 'overflow-x-hidden px-4' : 'board-scroll-x overflow-x-auto'}`}>
+        <div
+          className={`mx-auto h-full w-full ${mobile ? 'min-w-0' : ''}`}
+          style={!mobile && desktopMinWidth ? { minWidth: `${desktopMinWidth}px`, maxWidth: desktopMaxWidth ? `${desktopMaxWidth}px` : undefined } : undefined}
+        >
         {columns.length === 0 ? (
           <div className="flex flex-col items-center gap-5 pt-[18vh] text-gray-400">
             <div className="note h-20 w-20 rotate-3 rounded-[3px] bg-[#FEF3C7] shadow-md" />
@@ -1403,16 +1411,16 @@ export default function App() {
             renderColumn={renderColumn}
           />
         ) : (
-          <div className="flex h-full items-start gap-5">
+          <div className="flex h-full w-full items-stretch gap-4 px-4 lg:px-5">
             {board.map(renderColumn)}
-              {adding && (
+            {adding && (
               <form
                 onSubmit={(e) => {
                   e.preventDefault()
                   const name = new FormData(e.currentTarget).get('name')?.toString().trim()
                   if (name) void addColumn(name)
                 }}
-                className="composer-in flex h-full min-w-[220px] flex-1 flex-col gap-2 rounded-xl bg-white/40 p-3"
+                className="composer-in flex h-full min-w-[300px] max-w-[500px] flex-1 flex-col gap-2 rounded-xl bg-white/40 p-3"
               >
                 <input
                   autoFocus

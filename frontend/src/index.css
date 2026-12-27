@@ -1111,6 +1111,30 @@
     @apply rounded p-0.5 text-gray-400 transition-[color,transform] duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70 active:scale-90;
   }
 
+  .board-scroll-x {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(63, 63, 70, 0.22) transparent;
+  }
+  .board-scroll-x::-webkit-scrollbar {
+    height: 6px;
+  }
+  .board-scroll-x::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: rgba(63, 63, 70, 0.2);
+  }
+  .board-scroll-x:hover::-webkit-scrollbar-thumb {
+    background: rgba(63, 63, 70, 0.38);
+  }
+  [data-theme='dark'] .board-scroll-x {
+    scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  }
+  [data-theme='dark'] .board-scroll-x::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.14);
+  }
+  [data-theme='dark'] .board-scroll-x:hover::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.28);
+  }
+
   .task-group-chevron {
     transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
   }
@@ -1182,30 +1206,94 @@
   }
   }
 
+  .board-column[data-over='true'] {
+    background-color: rgba(255, 251, 235, 0.88);
+    box-shadow: inset 0 0 0 1.5px rgba(245, 158, 11, 0.45);
+  }
+  [data-theme='dark'] .board-column[data-over='true'] {
+    background-color: #2b2926;
+    box-shadow: inset 0 0 0 1.5px rgba(251, 191, 36, 0.42);
+  }
+
+  .note[data-dragging='true'] {
+    opacity: 0.22;
+    transform: scale(0.985);
+    box-shadow: inset 0 0 0 1.5px rgba(113, 113, 122, 0.28);
+  }
+  [data-theme='dark'] .note[data-dragging='true'] {
+    box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.16);
+  }
+  .note[data-dragging='true'] .tb-btn,
+  .note[data-dragging='true'] .done-check {
+    opacity: 0 !important;
+    pointer-events: none;
+  }
+  .note.note-landed {
+    animation: note-land-settle 680ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
   .drag-ghost {
-    position: fixed;
+    position: fixed !important;
     left: 0;
     top: 0;
     z-index: 9999;
+    margin: 0 !important;
     display: flex;
     flex-direction: column;
     overflow: hidden;
     pointer-events: none;
-    border-radius: 12px;
-    box-shadow: 0 24px 48px -12px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.35);
-    will-change: transform;
+    border-radius: 10px;
+    box-shadow:
+      0 22px 44px -12px rgba(0, 0, 0, 0.32),
+      0 6px 16px -6px rgba(0, 0, 0, 0.16),
+      0 0 0 1.5px rgba(245, 158, 11, 0.45) !important;
+    transition: opacity 150ms ease;
+    will-change: transform, opacity;
+  }
+  [data-theme='dark'] .drag-ghost {
+    box-shadow:
+      0 26px 50px -12px rgba(0, 0, 0, 0.65),
+      0 8px 18px -6px rgba(0, 0, 0, 0.4),
+      0 0 0 1.5px rgba(251, 191, 36, 0.45) !important;
+  }
+  .drag-ghost .tb-btn,
+  .drag-ghost .done-check {
+    opacity: 0 !important;
   }
 
   .drop-before::before,
   .drop-after::before {
     content: '';
-    @apply absolute left-0 right-0 z-20 h-[3px] rounded-full bg-amber-400;
+    @apply absolute left-1 right-1 z-20 h-[2.5px] rounded-full bg-amber-400;
+    box-shadow: 0 0 10px rgba(251, 191, 36, 0.65);
+    animation: drop-line-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    pointer-events: none;
+  }
+  .drop-before::after,
+  .drop-after::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    z-index: 21;
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background-color: #fbbf24;
+    box-shadow: 0 0 8px rgba(251, 191, 36, 0.75);
+    animation: drop-line-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    pointer-events: none;
   }
   .drop-before::before {
-    top: -8px;
+    top: -7.5px;
+  }
+  .drop-before::after {
+    top: -10px;
   }
   .drop-after::before {
-    bottom: -8px;
+    bottom: -7.5px;
+  }
+  .drop-after::after {
+    bottom: -10px;
   }
 }
 
@@ -1410,7 +1498,23 @@
     transform: scale(1);
   }
 }
-
+@keyframes drop-line-in {
+  from {
+    opacity: 0;
+    transform: scaleX(0.78);
+  }
+  to {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+@keyframes note-land-settle {
+  from {
+    box-shadow:
+      0 14px 32px -8px rgba(251, 191, 36, 0.42),
+      0 0 0 2px rgba(251, 191, 36, 0.65);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .modal-backdrop-in,
   .modal-panel-in,
@@ -1423,6 +1527,11 @@
   .tab-content-in,
   .lightbox-img-in,
   .touch-sheet,
+  .drop-before::before,
+  .drop-before::after,
+  .drop-after::before,
+  .drop-after::after,
+  .note.note-landed,
   .done-check[data-done='true'] {
     animation: none !important;
   }

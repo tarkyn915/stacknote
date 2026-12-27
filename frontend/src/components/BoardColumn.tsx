@@ -107,7 +107,8 @@ export function BoardColumn({
   return (
     <section
       ref={ref}
-      className={`board-column flex h-full min-h-0 min-w-[220px] flex-1 flex-col rounded-xl p-2.5 transition-[opacity,background-color] duration-200 ${highlightGap ? 'bg-amber-400/10' : 'bg-white/60'} ${
+      data-over={highlightGap || undefined}
+      className={`board-column flex h-full min-h-0 flex-1 flex-col rounded-xl bg-white/60 p-2.5 transition-[opacity,background-color,box-shadow] duration-300 ${hideHeader ? 'min-w-0' : 'min-w-[300px] max-w-[500px]'} ${
         dragging ? 'opacity-40' : ''
       }`}
       onDragOver={(e) => {
