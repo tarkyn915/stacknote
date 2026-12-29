@@ -1580,3 +1580,57 @@
     padding: 8px;
   }
 }
+
+.reminder-pill {
+  background-color: rgb(251 191 36 / 0.16);
+  color: #92400e;
+  box-shadow: inset 0 0 0 1px rgb(245 158 11 / 0.28);
+}
+.reminder-pill:hover {
+  background-color: rgb(251 191 36 / 0.26);
+}
+[data-theme='dark'] .reminder-pill {
+  background-color: rgb(251 191 36 / 0.14);
+  color: #fde68a;
+  box-shadow: inset 0 0 0 1px rgb(251 191 36 / 0.28);
+}
+[data-theme='dark'] .reminder-pill:hover {
+  background-color: rgb(251 191 36 / 0.24);
+}
+
+.reminder-popover {
+  box-shadow: 0 20px 44px -10px rgba(0, 0, 0, 0.18), 0 0 0 1px rgba(0, 0, 0, 0.06);
+}
+.reminder-pop-action {
+  color: #71717a;
+}
+.reminder-pop-action:hover {
+  background-color: rgb(0 0 0 / 0.06);
+  color: #18181b;
+}
+[data-theme='dark'] .reminder-popover {
+  background-color: #27272a;
+  color: #f4f4f5;
+  box-shadow: 0 24px 48px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.1);
+}
+[data-theme='dark'] .reminder-pop-item {
+  background-color: #323237;
+}
+[data-theme='dark'] .reminder-pop-action {
+  color: #a1a1aa;
+}
+[data-theme='dark'] .reminder-pop-action:hover {
+  background-color: rgb(255 255 255 / 0.1);
+  color: #f4f4f5;
+}
+
+[data-theme='dark'] .reminder-preset-btn,
+[data-theme='dark'] .reminder-list-item {
+  background-color: #323237;
+  --tw-ring-color: rgba(255, 255, 255, 0.08);
+}
+[data-theme='dark'] .reminder-alert {
+  background-color: #27272a;
+  color: #f4f4f5;
+  box-shadow: 0 20px 44px -10px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(251, 191, 36, 0.45);
+}

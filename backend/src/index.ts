@@ -9,12 +9,16 @@ import {
   COLORS,
   LEAD_MINUTES_OPTIONS,
   PRIORITIES,
+  RECURRING_CHANNELS,
+  RECURRING_MODES,
   WEBHOOK_KINDS,
   archiveColumn,
   createNote,
+  createRecurringReminder,
   clearTag,
   createUser,
   deletePushSubscription,
+  deleteRecurringReminder,
   deleteUser,
   deleteNote,
   deleteNotes,
@@ -24,14 +28,17 @@ import {
   getGroups,
   getNote,
   getNotificationSettings,
+  getRecurringReminder,
   getTags,
   getUser,
   hasUploadReference,
   listNotes,
   listPushSubscriptions,
+  listRecurringReminders,
   listUsers,
   ownsLegacyUploads,
   ownsNotes,
+  pauseTodayRecurringReminder,
   readMeta,
   removeColumn,
   removeGroup,
@@ -42,8 +49,10 @@ import {
   saveTags,
   setNoteOrder,
   setPassword,
+  snoozeRecurringReminder,
   syncColumnCompletion,
   updateNote,
+  updateRecurringReminder,
   upsertPushSubscription,
   userCount,
   writeMeta,
@@ -51,11 +60,15 @@ import {
   type NoteInput,
   type NoteGroup,
   type Priority,
+  type RecurringChannel,
+  type RecurringMode,
+  type RecurringReminderInput,
   type Tag,
   type User,
   type WebhookKind,
 } from './db'
-import { getVapidPublicKey, isValidHttpUrl, normalizeWebhookUrl, sendTestNotification, startNotificationScheduler } from './notify'
+import { getVapidPublicKey, isValidHttpUrl, normalizeWebhookUrl, sendTestNotification, sendTestRecurringReminder, startNotificationScheduler } from './notify'
+import { isValidTimezone, normalizeFixedTimes, normalizeWeekdays, parseHHMM } from './recurring'
 
 const PORT = Number(process.env.PORT) || 3000
 const STATIC_DIR = process.env.STATIC_DIR ?? path.resolve(__dirname, '..', '..', 'frontend', 'dist')
@@ -293,6 +306,211 @@ app.post('/api/notifications/test', async (req, res, next) => {
     const rawChannel = (req.body as { channel?: unknown } | undefined)?.channel
     const channel = rawChannel === 'push' || rawChannel === 'webhook' || rawChannel === 'all' ? rawChannel : 'all'
     const result = await sendTestNotification(req.user.id, channel)
+    res.json(result)
+  } catch (err) {
+    next(err)
+  }
+})
+
+const parseReminderBody = (body: unknown, partial: boolean): { ok: true; data: Partial<RecurringReminderInput> } | { ok: false; error: string } => {
+  const src = (body ?? {}) as Record<string, unknown>
+  const out: Partial<RecurringReminderInput> = {}
+
+  if (!partial || src.title !== undefined) {
+    if (typeof src.title !== 'string' || !src.title.trim() || src.title.trim().length > 40) {
+      return { ok: false, error: '提醒标题需为 1-40 字' }
+    }
+    out.title = src.title.trim()
+  }
+  if (src.message !== undefined) {
+    if (typeof src.message !== 'string' || src.message.length > 200) return { ok: false, error: '提醒内容不能超过 200 字' }
+    out.message = src.message.trim()
+  }
+  if (src.icon !== undefined) {
+    if (typeof src.icon !== 'string' || src.icon.length > 16) return { ok: false, error: '图标格式无效' }
+    out.icon = src.icon.trim() || '⏰'
+  }
+  if (src.enabled !== undefined) {
+    if (typeof src.enabled !== 'boolean') return { ok: false, error: '开关状态无效' }
+    out.enabled = src.enabled
+  }
+  if (src.mode !== undefined) {
+    if (typeof src.mode !== 'string' || !(RECURRING_MODES as readonly string[]).includes(src.mode)) {
+      return { ok: false, error: '提醒模式无效' }
+    }
+    out.mode = src.mode as RecurringMode
+  }
+  if (src.interval_minutes !== undefined) {
+    if (typeof src.interval_minutes !== 'number' || !Number.isFinite(src.interval_minutes) || src.interval_minutes < 1 || src.interval_minutes > 720) {
+      return { ok: false, error: '提醒间隔需在 1-720 分钟之间' }
+    }
+    out.interval_minutes = Math.round(src.interval_minutes)
+  }
+  if (src.fixed_times !== undefined) {
+    if (!Array.isArray(src.fixed_times)) return { ok: false, error: '固定提醒时刻格式无效' }
+    const normalized = normalizeFixedTimes(src.fixed_times)
+    if (src.fixed_times.length > 0 && normalized.length === 0) return { ok: false, error: '固定提醒时刻需为 HH:MM 格式' }
+    out.fixed_times = normalized
+  }
+  if (src.active_start !== undefined) {
+    if (typeof src.active_start !== 'string' || parseHHMM(src.active_start) === null) return { ok: false, error: '开始时段格式无效' }
+    out.active_start = src.active_start
+  }
+  if (src.active_end !== undefined) {
+    if (typeof src.active_end !== 'string' || parseHHMM(src.active_end) === null) return { ok: false, error: '结束时段格式无效' }
+    out.active_end = src.active_end
+  }
+  if (src.quiet_start !== undefined) {
+    if (src.quiet_start !== null && (typeof src.quiet_start !== 'string' || parseHHMM(src.quiet_start) === null)) {
+      return { ok: false, error: '免打扰开始时间格式无效' }
+    }
+    out.quiet_start = src.quiet_start
+  }
+  if (src.quiet_end !== undefined) {
+    if (src.quiet_end !== null && (typeof src.quiet_end !== 'string' || parseHHMM(src.quiet_end) === null)) {
+      return { ok: false, error: '免打扰结束时间格式无效' }
+    }
+    out.quiet_end = src.quiet_end
+  }
+  if (src.weekdays !== undefined) {
+    if (!Array.isArray(src.weekdays)) return { ok: false, error: '重复日期格式无效' }
+    const days = normalizeWeekdays(src.weekdays)
+    if (!days.length) return { ok: false, error: '请至少选择一天' }
+    out.weekdays = days
+  }
+  if (src.timezone !== undefined) {
+    if (typeof src.timezone !== 'string' || !isValidTimezone(src.timezone.trim())) return { ok: false, error: '时区无效' }
+    out.timezone = src.timezone.trim()
+  }
+  if (src.channel !== undefined) {
+    if (typeof src.channel !== 'string' || !(RECURRING_CHANNELS as readonly string[]).includes(src.channel)) {
+      return { ok: false, error: '通知通道无效' }
+    }
+    out.channel = src.channel as RecurringChannel
+  }
+  if (src.pin_to_board !== undefined) {
+    if (typeof src.pin_to_board !== 'boolean') return { ok: false, error: '看板固定状态无效' }
+    out.pin_to_board = src.pin_to_board
+  }
+  if (src.next_fire_at !== undefined) {
+    if (src.next_fire_at !== null && (typeof src.next_fire_at !== 'string' || Number.isNaN(Date.parse(src.next_fire_at)))) {
+      return { ok: false, error: '下次提醒时间无效' }
+    }
+    out.next_fire_at = src.next_fire_at
+  }
+  return { ok: true, data: out }
+}
+
+const validateReminderConsistency = (
+  mode: RecurringMode,
+  fixedTimes: string[],
+  activeStart: string,
+  activeEnd: string,
+  quietStart: string | null,
+  quietEnd: string | null,
+): string | null => {
+  if (mode === 'fixed_times' && fixedTimes.length === 0) {
+    return '固定时刻模式请至少添加一个时间点'
+  }
+  if (mode === 'interval') {
+    const startMin = parseHHMM(activeStart)
+    const endMin = parseHHMM(activeEnd)
+    if (startMin === null || endMin === null || endMin <= startMin) {
+      return '活跃结束时间需晚于开始时间'
+    }
+    if ((quietStart && !quietEnd) || (!quietStart && quietEnd)) {
+      return '免打扰时段需同时填写开始和结束时间'
+    }
+    if (quietStart && quietEnd) {
+      const qs = parseHHMM(quietStart)
+      const qe = parseHHMM(quietEnd)
+      if (qs === null || qe === null || qe <= qs) {
+        return '免打扰结束时间需晚于开始时间'
+      }
+    }
+  }
+  return null
+}
+
+app.get('/api/reminders', (req, res) => {
+  res.set('Cache-Control', 'no-store').json(listRecurringReminders(req.user.id))
+})
+
+app.post('/api/reminders', (req, res) => {
+  if (listRecurringReminders(req.user.id).length >= 50) {
+    return res.status(400).json({ error: '定期提醒最多创建 50 条' })
+  }
+  const parsed = parseReminderBody(req.body, false)
+  if (!parsed.ok) return res.status(400).json({ error: parsed.error })
+  const mode = parsed.data.mode ?? 'interval'
+  const fixedTimes = parsed.data.fixed_times ?? []
+  const activeStart = parsed.data.active_start ?? '09:00'
+  const activeEnd = parsed.data.active_end ?? '18:30'
+  const quietStart = parsed.data.quiet_start ?? null
+  const quietEnd = parsed.data.quiet_end ?? null
+  const err = validateReminderConsistency(mode, fixedTimes, activeStart, activeEnd, quietStart, quietEnd)
+  if (err) return res.status(400).json({ error: err })
+  const created = createRecurringReminder(req.user.id, parsed.data as RecurringReminderInput)
+  res.status(201).json(created)
+})
+
+app.patch('/api/reminders/:id', (req, res) => {
+  const id = userId(String(req.params.id))
+  if (id === null) return res.status(400).json({ error: 'bad request' })
+  const current = getRecurringReminder(req.user.id, id)
+  if (!current) return res.status(404).json({ error: 'not found' })
+  const parsed = parseReminderBody(req.body, true)
+  if (!parsed.ok) return res.status(400).json({ error: parsed.error })
+  const mode = parsed.data.mode ?? current.mode
+  const fixedTimes = parsed.data.fixed_times ?? current.fixed_times
+  const activeStart = parsed.data.active_start ?? current.active_start
+  const activeEnd = parsed.data.active_end ?? current.active_end
+  const quietStart = parsed.data.quiet_start !== undefined ? parsed.data.quiet_start : current.quiet_start
+  const quietEnd = parsed.data.quiet_end !== undefined ? parsed.data.quiet_end : current.quiet_end
+  const err = validateReminderConsistency(mode, fixedTimes, activeStart, activeEnd, quietStart, quietEnd)
+  if (err) return res.status(400).json({ error: err })
+  const updated = updateRecurringReminder(req.user.id, id, parsed.data)
+  if (!updated) return res.status(404).json({ error: 'not found' })
+  res.json(updated)
+})
+
+app.delete('/api/reminders/:id', (req, res) => {
+  const id = userId(String(req.params.id))
+  if (id === null) return res.status(400).json({ error: 'bad request' })
+  if (!deleteRecurringReminder(req.user.id, id)) return res.status(404).json({ error: 'not found' })
+  res.status(204).end()
+})
+
+app.post('/api/reminders/:id/snooze', (req, res) => {
+  const id = userId(String(req.params.id))
+  if (id === null) return res.status(400).json({ error: 'bad request' })
+  const raw = (req.body as { minutes?: unknown } | undefined)?.minutes
+  const minutes = raw === undefined ? 10 : Number(raw)
+  if (!Number.isFinite(minutes) || minutes < 1 || minutes > 180) {
+    return res.status(400).json({ error: '延后时间需在 1-180 分钟之间' })
+  }
+  const updated = snoozeRecurringReminder(req.user.id, id, minutes)
+  if (!updated) return res.status(404).json({ error: 'not found' })
+  res.json(updated)
+})
+
+app.post('/api/reminders/:id/pause-today', (req, res) => {
+  const id = userId(String(req.params.id))
+  if (id === null) return res.status(400).json({ error: 'bad request' })
+  const raw = (req.body as { paused?: unknown } | undefined)?.paused
+  const paused = typeof raw === 'boolean' ? raw : true
+  const updated = pauseTodayRecurringReminder(req.user.id, id, paused)
+  if (!updated) return res.status(404).json({ error: 'not found' })
+  res.json(updated)
+})
+
+app.post('/api/reminders/:id/test', async (req, res, next) => {
+  try {
+    const id = userId(String(req.params.id))
+    if (id === null) return res.status(400).json({ error: 'bad request' })
+    const reminder = getRecurringReminder(req.user.id, id)
+    if (!reminder) return res.status(404).json({ error: 'not found' })
+    const result = await sendTestRecurringReminder(req.user.id, reminder)
     res.json(result)
   } catch (err) {
     next(err)

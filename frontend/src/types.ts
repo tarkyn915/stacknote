@@ -90,6 +90,51 @@ export interface NotificationTestResult {
   webhook: { configured: boolean; ok: boolean; status?: number; error?: string } | null
 }
 
+export type RecurringMode = 'interval' | 'fixed_times'
+export type RecurringChannel = 'all' | 'browser' | 'webhook'
+
+export interface RecurringReminder {
+  id: number
+  title: string
+  message: string
+  icon: string
+  enabled: boolean
+  mode: RecurringMode
+  interval_minutes: number
+  fixed_times: string[]
+  active_start: string
+  active_end: string
+  quiet_start: string | null
+  quiet_end: string | null
+  weekdays: number[]
+  timezone: string
+  channel: RecurringChannel
+  pin_to_board: boolean
+  next_fire_at: string | null
+  paused_until: string | null
+  last_fired_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface RecurringReminderInput {
+  title: string
+  message?: string
+  icon?: string
+  enabled?: boolean
+  mode?: RecurringMode
+  interval_minutes?: number
+  fixed_times?: string[]
+  active_start?: string
+  active_end?: string
+  quiet_start?: string | null
+  quiet_end?: string | null
+  weekdays?: number[]
+  timezone?: string
+  channel?: RecurringChannel
+  pin_to_board?: boolean
+}
+
 export type SaveState = 'dirty' | 'saving' | 'saved' | 'error'
 
 export const COLUMN_MIME = 'application/x-column'

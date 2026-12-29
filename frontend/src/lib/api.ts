@@ -1,4 +1,4 @@
-import type { Column, Note, NoteGroup, NotePatch, NotificationSettings, NotificationSettingsResponse, NotificationTestResult, Tag, User } from '../types'
+import type { Column, Note, NoteGroup, NotePatch, NotificationSettings, NotificationSettingsResponse, NotificationTestResult, RecurringReminder, RecurringReminderInput, Tag, User } from '../types'
 
 const STORAGE_KEY = 'token'
 const pendingWrites = new Set<Promise<unknown>>()
@@ -107,6 +107,22 @@ export const api = {
     request<{ ok: true; subscriptionCount: number }>('/api/notifications/unsubscribe', 'POST', { endpoint }),
   testNotification: (channel: 'all' | 'push' | 'webhook' = 'all') =>
     request<NotificationTestResult>('/api/notifications/test', 'POST', { channel }),
+  reminders: async (signal?: AbortSignal) => {
+    try { return await request<RecurringReminder[]>('/api/reminders', 'GET', undefined, false, signal) }
+    catch (error) {
+      if (error instanceof ApiError && error.status === 404) return []
+      throw error
+    }
+  },
+  addReminder: (body: RecurringReminderInput) => request<RecurringReminder>('/api/reminders', 'POST', body),
+  updateReminder: (id: number, patch: Partial<RecurringReminderInput>) =>
+    request<RecurringReminder>(`/api/reminders/${id}`, 'PATCH', patch),
+  removeReminder: (id: number) => request<void>(`/api/reminders/${id}`, 'DELETE'),
+  snoozeReminder: (id: number, minutes = 10) =>
+    request<RecurringReminder>(`/api/reminders/${id}/snooze`, 'POST', { minutes }),
+  pauseTodayReminder: (id: number, paused = true) =>
+    request<RecurringReminder>(`/api/reminders/${id}/pause-today`, 'POST', { paused }),
+  testReminder: (id: number) => request<NotificationTestResult>(`/api/reminders/${id}/test`, 'POST', {}),
   users: () => request<{ id: number; username: string; role: string; created_at: string }[]>('/api/users'),
   addUser: (body: { username: string; password: string }) => request<{ id: number; username: string; role: string; created_at: string }>('/api/users', 'POST', body),
   deleteUser: (id: number) => request<void>(`/api/users/${id}`, 'DELETE'),

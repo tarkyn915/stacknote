@@ -1,4 +1,4 @@
-import { ChevronDown, MoreHorizontal, Pin, Plus, Search, X } from 'lucide-react'
+import { BellRing, ChevronDown, MoreHorizontal, Pin, Plus, Search, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { AccountModal, type AccountTab, type Preferences } from './components/AccountModal'
@@ -11,6 +11,9 @@ import { Login } from './components/Login'
 import { MobileBoardPager } from './components/MobileBoardPager'
 import { NoteCard } from './components/NoteCard'
 import { QuickCapture } from './components/QuickCapture'
+import { ReminderAlertStack, type ActiveReminderAlert } from './components/ReminderAlert'
+import { ReminderPopover } from './components/ReminderPopover'
+import { RemindersModal } from './components/RemindersModal'
 import { ToastBar } from './components/ToastBar'
 import { Widget } from './components/Widget'
 import { api, ApiError, getKey, setKey } from './lib/api'
@@ -19,11 +22,12 @@ import { groupNotesByDay } from './lib/noteDays'
 import { flipCards, snapshotCards } from './lib/flip'
 import { consumeGhostDrop } from './lib/ghost'
 import { consumeTouchDrop } from './lib/touchDrag'
-import { checkForegroundReminders } from './lib/notify'
+import { checkForegroundRecurringReminders, checkForegroundReminders } from './lib/notify'
+import { formatClockTime, formatCountdown, isPausedToday, listActiveRemindersSorted } from './lib/reminders'
 import { subscribeToast, toast } from './lib/toast'
 import { formatStackDay } from './lib/time'
 import { useCanHover } from './lib/useCanHover'
-import type { Column, Note, NoteGroup, NotePatch, NoteSchedule, NotificationSettings, Priority, SaveState, Tag, User } from './types'
+import type { Column, Note, NoteGroup, NotePatch, NoteSchedule, NotificationSettings, Priority, RecurringReminder, RecurringReminderInput, SaveState, Tag, User } from './types'
 import { COLUMN_MIME, COLORS, PRIORITIES, pickState } from './types'
 
 type Phase = 'checking' | 'login' | 'ready' | 'offline'
@@ -87,6 +91,12 @@ export default function App() {
   const [columns, setColumns] = useState<Column[]>([])
   const [tags, setTags] = useState<Tag[]>([])
   const [groups, setGroups] = useState<NoteGroup[]>([])
+  const [reminders, setReminders] = useState<RecurringReminder[]>([])
+  const [reminderMenuOpen, setReminderMenuOpen] = useState(false)
+  const [remindersOpen, setRemindersOpen] = useState(false)
+  const [reminderEditId, setReminderEditId] = useState<number | null>(null)
+  const [reminderAlerts, setReminderAlerts] = useState<ActiveReminderAlert[]>([])
+  const [reminderNow, setReminderNow] = useState(() => Date.now())
   const [closedGroups, setClosedGroups] = useState<Set<string>>(() => new Set())
   const [searchClosedGroups, setSearchClosedGroups] = useState<Set<string>>(() => new Set())
   const [tagsOpen, setTagsOpen] = useState(false)
@@ -125,6 +135,20 @@ export default function App() {
     const id = setInterval(run, 15_000)
     return () => clearInterval(id)
   }, [phase, user, notifySettings, notes, columns])
+
+  useEffect(() => {
+    if (phase !== 'ready' || !user) return
+    const run = () => {
+      setReminderNow(Date.now())
+      checkForegroundRecurringReminders(user.id, reminders, (reminder, slotAt) => {
+        const key = `${reminder.id}:${slotAt}`
+        setReminderAlerts((list) => (list.some((item) => item.key === key) ? list : [...list.slice(-3), { key, reminder }]))
+      })
+    }
+    run()
+    const id = setInterval(run, 10_000)
+    return () => clearInterval(id)
+  }, [phase, user, reminders])
 
   useEffect(() => {
     if (phase !== 'ready') return
@@ -212,12 +236,14 @@ export default function App() {
   const columnsRef = useRef(columns)
   const tagsRef = useRef(tags)
   const groupsRef = useRef(groups)
+  const remindersRef = useRef(reminders)
   const saveStatesRef = useRef(saveStates)
   useEffect(() => {
     notesRef.current = notes
     columnsRef.current = columns
     tagsRef.current = tags
     groupsRef.current = groups
+    remindersRef.current = reminders
     saveStatesRef.current = saveStates
   })
 
@@ -230,13 +256,14 @@ export default function App() {
           const saved: unknown = JSON.parse(localStorage.getItem(`closed-groups:${user.id}`) ?? '[]')
           setClosedGroups(new Set(Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string') : []))
         } catch { setClosedGroups(new Set()) }
-        return Promise.all([api.list(), api.columns(), api.tags(), api.groups()])
+        return Promise.all([api.list(), api.columns(), api.tags(), api.groups(), api.reminders()])
       }).then(
-        ([notes, columns, tags, groups]) => {
+        ([notes, columns, tags, groups, reminders]) => {
           setNotes(notes)
           setColumns(columns)
           setTags(tags)
           setGroups(groups)
+          setReminders(reminders)
           savedTags.current = new Map(tags.map((t) => [t.id, t]))
           setPhase('ready')
         },
@@ -285,7 +312,7 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!preferences.shortcuts || accountOpen) return
+      if (!preferences.shortcuts || accountOpen || remindersOpen) return
       if (e.altKey && e.code === 'Space') {
         e.preventDefault()
         setCaptureOpen(true)
@@ -299,7 +326,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [preferences.shortcuts, accountOpen])
+  }, [preferences.shortcuts, accountOpen, remindersOpen])
 
   const setSaveState = useCallback((id: number, state?: SaveState) => {
     saveStatesRef.current = upsert(saveStatesRef.current, id, state)
@@ -395,7 +422,7 @@ export default function App() {
     for (const [id, patch] of [...queued.current]) {
       if (saveStatesRef.current[id] === 'error') send(id, patch)
     }
-    const canSync = () => !tagsOpen && !captureOpen && !accountOpen && !adding && !dragCol && !dragNote &&
+    const canSync = () => !tagsOpen && !captureOpen && !accountOpen && !remindersOpen && !adding && !dragCol && !dragNote &&
       !document.activeElement?.closest('.editor, .board-column input, .board-column textarea') &&
       !api.hasPendingWrites() &&
       !queued.current.size && !inFlight.current.size && !pendingDeletes.current.size &&
@@ -412,14 +439,15 @@ export default function App() {
     const previousColumns = columnsRef.current
     const previousTags = tagsRef.current
     const previousGroups = groupsRef.current
+    const previousReminders = remindersRef.current
     const current = () => mounted.current && !controller.signal.aborted && !loggingOut.current &&
       session === sessionVersion.current && key === getKey()
     try {
-      const [fresh, freshColumns, freshTags, freshGroups] = await Promise.all([
-        api.list(false, controller.signal), api.columns(controller.signal), api.tags(controller.signal), api.groups(controller.signal),
+      const [fresh, freshColumns, freshTags, freshGroups, freshReminders] = await Promise.all([
+        api.list(false, controller.signal), api.columns(controller.signal), api.tags(controller.signal), api.groups(controller.signal), api.reminders(controller.signal),
       ])
       if (!current() || !canSync() || version !== writeVersion.current || apiVersion !== api.writeVersion() ||
-        previous !== notesRef.current || previousColumns !== columnsRef.current || previousTags !== tagsRef.current || previousGroups !== groupsRef.current) return
+        previous !== notesRef.current || previousColumns !== columnsRef.current || previousTags !== tagsRef.current || previousGroups !== groupsRef.current || previousReminders !== remindersRef.current) return
       if (JSON.stringify(fresh) !== JSON.stringify(previous)) setNotes(fresh)
       if (JSON.stringify(freshColumns) !== JSON.stringify(previousColumns)) {
         setColumns(freshColumns)
@@ -430,6 +458,7 @@ export default function App() {
         savedTags.current = new Map(freshTags.map((tag) => [tag.id, tag]))
       }
       if (JSON.stringify(freshGroups) !== JSON.stringify(previousGroups)) setGroups(freshGroups)
+      if (JSON.stringify(freshReminders) !== JSON.stringify(previousReminders)) setReminders(freshReminders)
     } catch (err) {
       if (current() && canSync() && version === writeVersion.current && apiVersion === api.writeVersion() &&
         previous === notesRef.current && previousColumns === columnsRef.current && previousTags === tagsRef.current && previousGroups === groupsRef.current &&
@@ -441,6 +470,7 @@ export default function App() {
         setColumns([])
         setTags([])
         setGroups([])
+        setReminders([])
         setPhase('login')
       }
     } finally {
@@ -448,7 +478,7 @@ export default function App() {
       controller.abort()
       if (syncRequest.current === controller) syncRequest.current = null
     }
-  }, [send, phase, tagsOpen, captureOpen, accountOpen, adding, dragCol, dragNote])
+  }, [send, phase, tagsOpen, captureOpen, accountOpen, remindersOpen, adding, dragCol, dragNote])
 
   useEffect(() => {
     if (phase !== 'ready' || location.pathname === '/widget') return
@@ -911,10 +941,15 @@ export default function App() {
     setUserOpen(false)
     setMoreOpen(false)
     setAccountOpen(false)
+    setReminderMenuOpen(false)
+    setRemindersOpen(false)
+    setReminderEditId(null)
+    setReminderAlerts([])
     setNotes([])
     setColumns([])
     setTags([])
     setGroups([])
+    setReminders([])
     setClosedGroups(new Set())
     setSaveStates({})
     setPhase('login')
@@ -926,6 +961,60 @@ export default function App() {
     setAccountOpen(true)
     setUserOpen(false)
   }
+
+  const openReminders = (editId: number | null = null) => {
+    setReminderEditId(editId)
+    setReminderMenuOpen(false)
+    setRemindersOpen(true)
+    setMoreOpen(false)
+    setUserOpen(false)
+  }
+
+  const upsertReminder = (item: RecurringReminder) => {
+    setReminders((list) => (list.some((r) => r.id === item.id) ? list.map((r) => (r.id === item.id ? item : r)) : [...list, item]))
+  }
+
+  const addReminderPreset = async (input: RecurringReminderInput) => {
+    try {
+      const created = await api.addReminder(input)
+      upsertReminder(created)
+      toast(`已启用「${created.title}」`)
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '添加失败')
+    }
+  }
+
+  const toggleReminder = async (reminder: RecurringReminder) => {
+    try {
+      const updated = await api.updateReminder(reminder.id, { enabled: !reminder.enabled })
+      upsertReminder(updated)
+      toast(updated.enabled ? `已开启「${updated.title}」` : `已关闭「${updated.title}」`)
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '更新失败')
+    }
+  }
+
+  const snoozeReminder = async (reminder: RecurringReminder, minutes = 10) => {
+    try {
+      const updated = await api.snoozeReminder(reminder.id, minutes)
+      upsertReminder(updated)
+      toast(`「${updated.title}」已延后 ${minutes} 分钟`)
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '延后失败')
+    }
+  }
+
+  const pauseTodayReminder = async (reminder: RecurringReminder, paused: boolean) => {
+    try {
+      const updated = await api.pauseTodayReminder(reminder.id, paused)
+      upsertReminder(updated)
+      toast(paused ? `「${updated.title}」今天已暂停` : `已恢复「${updated.title}」`)
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '操作失败')
+    }
+  }
+
+  const activeReminders = useMemo(() => listActiveRemindersSorted(reminders, reminderNow), [reminders, reminderNow])
 
   if (location.pathname === '/widget') return getKey() ? <Widget /> : <Login onLogin={() => location.reload()} />
 
@@ -1310,6 +1399,90 @@ export default function App() {
           style={{ maxWidth: mobileSearch ? 0 : undefined }}
         >
           {notice && <span className="text-xs text-red-500 max-md:hidden">{notice}</span>}
+          <div className="relative">
+            <button
+              type="button"
+              aria-expanded={reminderMenuOpen}
+              onClick={(e) => {
+                e.stopPropagation()
+                setMoreOpen(false)
+                setUserOpen(false)
+                setReminderMenuOpen((v) => !v)
+              }}
+              title={
+                activeReminders.length > 0
+                  ? activeReminders
+                      .map((r) => `${r.icon} ${r.title}（${isPausedToday(r, reminderNow) ? '今日暂停，下次 ' : ''}${formatClockTime(r.next_fire_at, reminderNow)}）`)
+                      .join(' · ')
+                  : '定期提醒（喝水、起立走两步等）'
+              }
+              className={
+                activeReminders.length > 0
+                  ? 'reminder-pill btn-press flex h-9 items-center gap-1.5 rounded-full px-2.5 text-xs transition'
+                  : 'btn-press flex h-9 w-9 items-center justify-center rounded-full text-gray-400 hover:bg-black/5 hover:text-gray-700'
+              }
+            >
+              {activeReminders.length === 0 ? (
+                <BellRing size={16} />
+              ) : activeReminders.length === 1 ? (
+                (() => {
+                  const r = activeReminders[0]
+                  const paused = isPausedToday(r, reminderNow)
+                  return (
+                    <>
+                      <span className={`text-sm leading-none ${paused ? 'opacity-55' : ''}`}>{r.icon}</span>
+                      <span className={`hidden max-w-[92px] truncate font-medium lg:inline ${paused ? 'opacity-60' : ''}`}>{r.title}</span>
+                      <span className="tabular-nums opacity-80">{paused ? '休' : formatCountdown(r.next_fire_at, reminderNow, true)}</span>
+                      <ChevronDown size={12} className={`hidden opacity-70 transition-transform duration-200 sm:inline ${reminderMenuOpen ? 'rotate-180' : ''}`} />
+                    </>
+                  )
+                })()
+              ) : (
+                <>
+                  {activeReminders.slice(0, 3).map((r, idx) => {
+                    const paused = isPausedToday(r, reminderNow)
+                    const label = paused ? '休' : formatCountdown(r.next_fire_at, reminderNow, true)
+                    return (
+                      <span
+                        key={r.id}
+                        title={`${r.title} · ${paused ? '今日已暂停，下次 ' : '下次 '}${formatClockTime(r.next_fire_at, reminderNow)}`}
+                        className={`items-center gap-1 ${idx === 0 ? 'inline-flex' : 'hidden sm:inline-flex'} ${paused ? 'opacity-55' : ''}`}
+                      >
+                        {idx > 0 && <span aria-hidden="true" className="mr-0.5 h-3 w-px bg-current opacity-20" />}
+                        <span className="text-sm leading-none">{r.icon}</span>
+                        <span className="tabular-nums font-medium">{label}</span>
+                      </span>
+                    )
+                  })}
+                  <span className="rounded-full bg-amber-500/15 px-1 text-[10px] font-medium tabular-nums sm:hidden">
+                    +{activeReminders.length - 1}
+                  </span>
+                  {activeReminders.length > 3 && (
+                    <span className="hidden rounded-full bg-amber-500/15 px-1 text-[10px] font-medium tabular-nums sm:inline">
+                      +{activeReminders.length - 3}
+                    </span>
+                  )}
+                  <ChevronDown size={12} className={`hidden opacity-70 transition-transform duration-200 sm:inline ${reminderMenuOpen ? 'rotate-180' : ''}`} />
+                </>
+              )}
+            </button>
+            {reminderMenuOpen && (
+              <ReminderPopover
+                reminders={reminders}
+                onToggle={(r) => void toggleReminder(r)}
+                onSnooze={(r, m) => void snoozeReminder(r, m)}
+                onPauseToday={(r, paused) => void pauseTodayReminder(r, paused)}
+                onAddPreset={(input) => void addReminderPreset(input)}
+                onEdit={(r) => openReminders(r.id)}
+                onOpenManage={() => openReminders(null)}
+                onOpenNotifySettings={() => {
+                  setReminderMenuOpen(false)
+                  openAccount('notifications')
+                }}
+                onClose={() => setReminderMenuOpen(false)}
+              />
+            )}
+          </div>
           {(moreOpen || userOpen) && !canHover && <div className="fixed inset-0 z-40" onClick={() => (setMoreOpen(false), setUserOpen(false))} />}
           <div className="relative" onMouseLeave={canHover ? () => setMoreOpen(false) : undefined}>
             <button onClick={(e) => (e.stopPropagation(), setMoreOpen((v) => !v))} title="更多" className="btn-press flex h-9 w-9 items-center justify-center rounded-full text-gray-400 hover:bg-black/5 hover:text-gray-700">
@@ -1319,6 +1492,7 @@ export default function App() {
               <div className="menu-pop-in absolute right-0 top-full z-50 flex w-36 flex-col gap-0.5 rounded-xl bg-white p-1.5 text-xs text-gray-700 shadow-lg ring-1 ring-black/5">
                 {(
                   [
+                    ['定期提醒', () => openReminders(null)],
                     ['新建列', () => setAdding(true)],
                     ['管理标签', () => setTagsOpen(true)],
                     ['归档记录', () => setArchiveOpen(true)],
@@ -1463,6 +1637,36 @@ export default function App() {
       {accountOpen && user && (
         <AccountModal key={accountTab} user={user} columns={columns} initialTab={accountTab} preferences={preferences} onPreferencesChange={updatePreferences} onNotifySettingsChange={setNotifySettings} beforeBackup={beforeBackup} onDataImported={dataImported} onClose={() => setAccountOpen(false)} />
       )}
+      {remindersOpen && (
+        <RemindersModal
+          reminders={reminders}
+          notifySettings={notifySettings}
+          initialEditId={reminderEditId}
+          onChange={setReminders}
+          onOpenNotifySettings={() => {
+            setRemindersOpen(false)
+            setReminderEditId(null)
+            openAccount('notifications')
+          }}
+          onClose={() => {
+            setRemindersOpen(false)
+            setReminderEditId(null)
+          }}
+        />
+      )}
+
+      <ReminderAlertStack
+        alerts={reminderAlerts}
+        onDismiss={(key) => setReminderAlerts((list) => list.filter((item) => item.key !== key))}
+        onSnooze={(alert, minutes) => {
+          setReminderAlerts((list) => list.filter((item) => item.key !== alert.key))
+          void snoozeReminder(alert.reminder, minutes)
+        }}
+        onPauseToday={(alert) => {
+          setReminderAlerts((list) => list.filter((item) => item.key !== alert.key))
+          void pauseTodayReminder(alert.reminder, true)
+        }}
+      />
 
       {toastState && <ToastBar key={toastState.key} msg={toastState.msg} undo={toastState.undo} onDone={() => setToastState(null)} />}
       {tagsOpen && <TagsModal tags={tags} onChange={saveTags} onClose={() => setTagsOpen(false)} />}

@@ -2,6 +2,18 @@ import Database from 'better-sqlite3'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import {
+  DEFAULT_TIMEZONE,
+  computeEndOfLocalDayUtc,
+  computeNextFireAt,
+  normalizeFixedTimes,
+  normalizeTimezone,
+  normalizeWeekdays,
+  type RecurringChannel,
+  type RecurringMode,
+} from './recurring'
+
+export type { RecurringChannel, RecurringMode }
 
 export type Color = 'auto' | 'yellow' | 'green' | 'blue' | 'pink' | 'purple' | 'teal' | 'orange' | 'red' | 'dark'
 export type Priority = 'p0' | 'p1' | 'p2'
@@ -80,6 +92,8 @@ export interface PushSubscriptionRecord {
 }
 
 export const WEBHOOK_KINDS: readonly WebhookKind[] = ['auto', 'bark', 'serverchan', 'feishu', 'wecom', 'dingtalk', 'generic']
+export const RECURRING_MODES: readonly RecurringMode[] = ['interval', 'fixed_times']
+export const RECURRING_CHANNELS: readonly RecurringChannel[] = ['all', 'browser', 'webhook']
 export const LEAD_MINUTES_OPTIONS = [0, 5, 15, 30, 60] as const
 export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
   notify_start: true,
@@ -90,12 +104,60 @@ export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
   webhook_url: '',
 }
 
+export interface RecurringReminder {
+  id: number
+  user_id: number
+  title: string
+  message: string
+  icon: string
+  enabled: boolean
+  mode: RecurringMode
+  interval_minutes: number
+  fixed_times: string[]
+  active_start: string
+  active_end: string
+  quiet_start: string | null
+  quiet_end: string | null
+  weekdays: number[]
+  timezone: string
+  channel: RecurringChannel
+  pin_to_board: boolean
+  next_fire_at: string | null
+  paused_until: string | null
+  last_fired_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface RecurringReminderInput {
+  title: string
+  message?: string
+  icon?: string
+  enabled?: boolean
+  mode?: RecurringMode
+  interval_minutes?: number
+  fixed_times?: string[]
+  active_start?: string
+  active_end?: string
+  quiet_start?: string | null
+  quiet_end?: string | null
+  weekdays?: number[]
+  timezone?: string
+  channel?: RecurringChannel
+  pin_to_board?: boolean
+  next_fire_at?: string | null
+  paused_until?: string | null
+}
+
+export type BackupReminder = Omit<RecurringReminder, 'id' | 'user_id' | 'next_fire_at' | 'paused_until' | 'last_fired_at'>
+
 export type BackupNote = Omit<Note, 'id' | 'user_id'> & { sort_order: number | null }
 export interface UserBackupData {
   notes: BackupNote[]
   columns: Column[]
   tags: Tag[]
   groups: NoteGroup[]
+  reminders?: BackupReminder[]
 }
 
 export interface User {
@@ -176,6 +238,32 @@ db.exec(`
     sent_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (note_id, kind, target_at, lead_minutes)
   );
+  CREATE TABLE IF NOT EXISTS recurring_reminders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    message TEXT NOT NULL DEFAULT '',
+    icon TEXT NOT NULL DEFAULT '⏰',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    mode TEXT NOT NULL DEFAULT 'interval',
+    interval_minutes INTEGER NOT NULL DEFAULT 60,
+    fixed_times TEXT NOT NULL DEFAULT '[]',
+    active_start TEXT NOT NULL DEFAULT '09:00',
+    active_end TEXT NOT NULL DEFAULT '18:30',
+    quiet_start TEXT,
+    quiet_end TEXT,
+    weekdays TEXT NOT NULL DEFAULT '[1,2,3,4,5]',
+    timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+    channel TEXT NOT NULL DEFAULT 'all',
+    pin_to_board INTEGER NOT NULL DEFAULT 0,
+    next_fire_at DATETIME,
+    paused_until DATETIME,
+    last_fired_at DATETIME,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS recurring_reminders_due_idx ON recurring_reminders (enabled, next_fire_at);
+  CREATE INDEX IF NOT EXISTS recurring_reminders_user_idx ON recurring_reminders (user_id);
 `)
 
 const userColumns = (db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name)
@@ -365,6 +453,271 @@ export const claimNotificationLog = (noteId: number, kind: 'start' | 'end', targ
   db.prepare('INSERT OR IGNORE INTO notification_logs (note_id, kind, target_at, lead_minutes) VALUES (?, ?, ?, ?)')
     .run(noteId, kind, targetAt, leadMinutes).changes > 0
 
+type ReminderRow = {
+  id: number
+  user_id: number
+  title: string
+  message: string
+  icon: string
+  enabled: number
+  mode: string
+  interval_minutes: number
+  fixed_times: string
+  active_start: string
+  active_end: string
+  quiet_start: string | null
+  quiet_end: string | null
+  weekdays: string
+  timezone: string
+  channel: string
+  pin_to_board: number
+  next_fire_at: string | null
+  paused_until: string | null
+  last_fired_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+const parseJsonArray = <T>(raw: string, fallback: T[]): T[] => {
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    return Array.isArray(parsed) ? (parsed as T[]) : fallback
+  } catch {
+    return fallback
+  }
+}
+
+const toReminder = (row: ReminderRow): RecurringReminder => ({
+  id: row.id,
+  user_id: row.user_id,
+  title: row.title,
+  message: row.message,
+  icon: row.icon || '⏰',
+  enabled: !!row.enabled,
+  mode: (RECURRING_MODES as readonly string[]).includes(row.mode) ? (row.mode as RecurringMode) : 'interval',
+  interval_minutes: row.interval_minutes,
+  fixed_times: normalizeFixedTimes(parseJsonArray(row.fixed_times, [])),
+  active_start: row.active_start || '09:00',
+  active_end: row.active_end || '18:30',
+  quiet_start: row.quiet_start ?? null,
+  quiet_end: row.quiet_end ?? null,
+  weekdays: normalizeWeekdays(parseJsonArray(row.weekdays, [1, 2, 3, 4, 5])),
+  timezone: normalizeTimezone(row.timezone),
+  channel: (RECURRING_CHANNELS as readonly string[]).includes(row.channel) ? (row.channel as RecurringChannel) : 'all',
+  pin_to_board: !!row.pin_to_board,
+  next_fire_at: row.next_fire_at ?? null,
+  paused_until: row.paused_until ?? null,
+  last_fired_at: row.last_fired_at ?? null,
+  created_at: row.created_at,
+  updated_at: row.updated_at,
+})
+
+export const listRecurringReminders = (uid: number): RecurringReminder[] =>
+  (db.prepare('SELECT * FROM recurring_reminders WHERE user_id = ? ORDER BY enabled DESC, pin_to_board DESC, id ASC').all(uid) as ReminderRow[]).map(toReminder)
+
+export const getRecurringReminder = (uid: number, id: number): RecurringReminder | undefined => {
+  const row = db.prepare('SELECT * FROM recurring_reminders WHERE id = ? AND user_id = ?').get(id, uid) as ReminderRow | undefined
+  return row ? toReminder(row) : undefined
+}
+
+export const createRecurringReminder = (uid: number, input: RecurringReminderInput, now = new Date()): RecurringReminder => {
+  const mode: RecurringMode = input.mode === 'fixed_times' ? 'fixed_times' : 'interval'
+  const enabled = input.enabled ?? true
+  const intervalMinutes = Math.max(1, Math.min(720, Math.round(input.interval_minutes ?? 60)))
+  const fixedTimes = normalizeFixedTimes(input.fixed_times ?? [])
+  const activeStart = input.active_start ?? '09:00'
+  const activeEnd = input.active_end ?? '18:30'
+  const quietStart = input.quiet_start ?? null
+  const quietEnd = input.quiet_end ?? null
+  const weekdays = normalizeWeekdays(input.weekdays ?? [1, 2, 3, 4, 5])
+  const timezone = normalizeTimezone(input.timezone ?? DEFAULT_TIMEZONE)
+  const channel: RecurringChannel = input.channel && (RECURRING_CHANNELS as readonly string[]).includes(input.channel) ? input.channel : 'all'
+  const pausedUntil = input.paused_until ?? null
+  const nextFireAt = input.next_fire_at !== undefined
+    ? input.next_fire_at
+    : computeNextFireAt({
+        enabled,
+        mode,
+        interval_minutes: intervalMinutes,
+        fixed_times: fixedTimes,
+        active_start: activeStart,
+        active_end: activeEnd,
+        quiet_start: quietStart,
+        quiet_end: quietEnd,
+        weekdays,
+        timezone,
+        paused_until: pausedUntil,
+      }, now)
+
+  const info = db.prepare(`
+    INSERT INTO recurring_reminders (
+      user_id, title, message, icon, enabled, mode, interval_minutes, fixed_times,
+      active_start, active_end, quiet_start, quiet_end, weekdays, timezone, channel,
+      pin_to_board, next_fire_at, paused_until
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    uid,
+    input.title.trim(),
+    (input.message ?? '').trim(),
+    (input.icon ?? '⏰').trim() || '⏰',
+    enabled ? 1 : 0,
+    mode,
+    intervalMinutes,
+    JSON.stringify(fixedTimes),
+    activeStart,
+    activeEnd,
+    quietStart,
+    quietEnd,
+    JSON.stringify(weekdays),
+    timezone,
+    channel,
+    input.pin_to_board ? 1 : 0,
+    nextFireAt,
+    pausedUntil,
+  )
+  return getRecurringReminder(uid, Number(info.lastInsertRowid))!
+}
+
+export const updateRecurringReminder = (
+  uid: number,
+  id: number,
+  patch: Partial<RecurringReminderInput>,
+  now = new Date(),
+): RecurringReminder | undefined => {
+  const current = getRecurringReminder(uid, id)
+  if (!current) return undefined
+
+  const title = patch.title !== undefined ? patch.title.trim() : current.title
+  const message = patch.message !== undefined ? patch.message.trim() : current.message
+  const icon = patch.icon !== undefined ? ((patch.icon.trim() || '⏰')) : current.icon
+  const enabled = patch.enabled !== undefined ? patch.enabled : current.enabled
+  const mode = patch.mode !== undefined ? patch.mode : current.mode
+  const interval_minutes = patch.interval_minutes !== undefined ? Math.max(1, Math.min(720, Math.round(patch.interval_minutes))) : current.interval_minutes
+  const fixed_times = patch.fixed_times !== undefined ? normalizeFixedTimes(patch.fixed_times) : current.fixed_times
+  const active_start = patch.active_start !== undefined ? patch.active_start : current.active_start
+  const active_end = patch.active_end !== undefined ? patch.active_end : current.active_end
+  const quiet_start = patch.quiet_start !== undefined ? patch.quiet_start : current.quiet_start
+  const quiet_end = patch.quiet_end !== undefined ? patch.quiet_end : current.quiet_end
+  const weekdays = patch.weekdays !== undefined ? normalizeWeekdays(patch.weekdays) : current.weekdays
+  const timezone = patch.timezone !== undefined ? normalizeTimezone(patch.timezone) : current.timezone
+  const channel = patch.channel !== undefined ? patch.channel : current.channel
+  const pin_to_board = patch.pin_to_board !== undefined ? patch.pin_to_board : current.pin_to_board
+  const paused_until = patch.paused_until !== undefined ? patch.paused_until : (patch.enabled === true && !current.enabled ? null : current.paused_until)
+
+  const scheduleChanged =
+    patch.enabled !== undefined ||
+    patch.mode !== undefined ||
+    patch.interval_minutes !== undefined ||
+    patch.fixed_times !== undefined ||
+    patch.active_start !== undefined ||
+    patch.active_end !== undefined ||
+    patch.quiet_start !== undefined ||
+    patch.quiet_end !== undefined ||
+    patch.weekdays !== undefined ||
+    patch.timezone !== undefined ||
+    patch.paused_until !== undefined
+
+  const next_fire_at = patch.next_fire_at !== undefined
+    ? patch.next_fire_at
+    : scheduleChanged
+      ? computeNextFireAt({
+          enabled,
+          mode,
+          interval_minutes,
+          fixed_times,
+          active_start,
+          active_end,
+          quiet_start,
+          quiet_end,
+          weekdays,
+          timezone,
+          paused_until,
+        }, now)
+      : current.next_fire_at
+
+  db.prepare(`
+    UPDATE recurring_reminders
+    SET title = ?, message = ?, icon = ?, enabled = ?, mode = ?, interval_minutes = ?,
+        fixed_times = ?, active_start = ?, active_end = ?, quiet_start = ?, quiet_end = ?,
+        weekdays = ?, timezone = ?, channel = ?, pin_to_board = ?, next_fire_at = ?,
+        paused_until = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND user_id = ?
+  `).run(
+    title,
+    message,
+    icon,
+    enabled ? 1 : 0,
+    mode,
+    interval_minutes,
+    JSON.stringify(fixed_times),
+    active_start,
+    active_end,
+    quiet_start,
+    quiet_end,
+    JSON.stringify(weekdays),
+    timezone,
+    channel,
+    pin_to_board ? 1 : 0,
+    next_fire_at,
+    paused_until,
+    id,
+    uid,
+  )
+  return getRecurringReminder(uid, id)
+}
+
+export const deleteRecurringReminder = (uid: number, id: number): boolean =>
+  db.prepare('DELETE FROM recurring_reminders WHERE id = ? AND user_id = ?').run(id, uid).changes > 0
+
+export const snoozeRecurringReminder = (uid: number, id: number, minutes: number, now = new Date()): RecurringReminder | undefined => {
+  const current = getRecurringReminder(uid, id)
+  if (!current) return undefined
+  const clamped = Math.max(1, Math.min(180, Math.round(minutes)))
+  const nextFireAt = new Date(now.getTime() + clamped * 60_000).toISOString()
+  db.prepare(`
+    UPDATE recurring_reminders
+    SET enabled = 1, paused_until = NULL, next_fire_at = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND user_id = ?
+  `).run(nextFireAt, id, uid)
+  return getRecurringReminder(uid, id)
+}
+
+export const pauseTodayRecurringReminder = (uid: number, id: number, paused: boolean, now = new Date()): RecurringReminder | undefined => {
+  const current = getRecurringReminder(uid, id)
+  if (!current) return undefined
+  const pausedUntil = paused ? computeEndOfLocalDayUtc(current.timezone, now) : null
+  const nextFireAt = computeNextFireAt({ ...current, paused_until: pausedUntil }, now)
+  db.prepare(`
+    UPDATE recurring_reminders
+    SET paused_until = ?, next_fire_at = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND user_id = ?
+  `).run(pausedUntil, nextFireAt, id, uid)
+  return getRecurringReminder(uid, id)
+}
+
+export const listDueRecurringReminders = (nowIso: string): RecurringReminder[] =>
+  (db.prepare('SELECT * FROM recurring_reminders WHERE enabled = 1 AND next_fire_at IS NOT NULL AND next_fire_at <= ?').all(nowIso) as ReminderRow[]).map(toReminder)
+
+export const advanceRecurringReminderFire = (
+  id: number,
+  expectedNextFireAt: string,
+  nextFireAt: string | null,
+  firedSlotAt: string | null,
+): boolean => {
+  if (firedSlotAt !== null) {
+    return db.prepare(`
+      UPDATE recurring_reminders
+      SET next_fire_at = ?, last_fired_at = ?, paused_until = CASE WHEN paused_until IS NOT NULL AND paused_until <= ? THEN NULL ELSE paused_until END, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND next_fire_at = ?
+    `).run(nextFireAt, firedSlotAt, firedSlotAt, id, expectedNextFireAt).changes > 0
+  }
+  return db.prepare(`
+    UPDATE recurring_reminders
+    SET next_fire_at = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND next_fire_at = ?
+  `).run(nextFireAt, id, expectedNextFireAt).changes > 0
+}
+
 const getMeta = db.prepare('SELECT value FROM meta WHERE key = ?')
 const setMeta = db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
 export const readMeta = (key: string) => (getMeta.get(key) as { value: string } | undefined)?.value
@@ -444,11 +797,22 @@ export const exportUserData = (uid: number): UserBackupData => {
     columns: getColumns(uid),
     tags: getTags(uid),
     groups: getGroups(uid),
+    reminders: listRecurringReminders(uid).map(({
+      id: _id,
+      user_id: _uid,
+      next_fire_at: _next,
+      paused_until: _paused,
+      last_fired_at: _last,
+      ...rest
+    }) => rest),
   }
 }
 
 export const restoreUserData = (uid: number, data: UserBackupData) => db.transaction(() => {
   db.prepare('DELETE FROM notes WHERE user_id = ?').run(uid)
+  if (data.reminders !== undefined) {
+    db.prepare('DELETE FROM recurring_reminders WHERE user_id = ?').run(uid)
+  }
   saveColumns(uid, data.columns)
   saveTags(uid, data.tags)
   saveGroups(uid, data.groups)
@@ -477,6 +841,12 @@ export const restoreUserData = (uid: number, data: UserBackupData) => db.transac
       note.updated_at,
       note.group_id,
     )
+  }
+  if (data.reminders) {
+    const now = new Date()
+    for (const reminder of data.reminders) {
+      createRecurringReminder(uid, reminder, now)
+    }
   }
 })()
 
@@ -514,6 +884,7 @@ export const listUsers = () => db.prepare('SELECT id, username, role, created_at
 export const deleteUser = (id: number) => db.transaction(() => {
   db.prepare('DELETE FROM notification_logs WHERE note_id IN (SELECT id FROM notes WHERE user_id = ?)').run(id)
   db.prepare('DELETE FROM push_subscriptions WHERE user_id = ?').run(id)
+  db.prepare('DELETE FROM recurring_reminders WHERE user_id = ?').run(id)
   db.prepare('DELETE FROM notes WHERE user_id = ?').run(id)
   for (const key of [`columns:${id}`, `tags:${id}`, `groups:${id}`, `notify_settings:${id}`]) db.prepare('DELETE FROM meta WHERE key = ?').run(key)
   db.prepare('DELETE FROM users WHERE id = ?').run(id)

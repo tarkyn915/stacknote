@@ -1,25 +1,30 @@
 import webpush from 'web-push'
 import {
+  advanceRecurringReminderFire,
   claimNotificationLog,
   deletePushSubscriptionByEndpoint,
   getColumns,
   getNotificationSettings,
+  listDueRecurringReminders,
   listPushSubscriptions,
   listScheduledActiveNotes,
   readMeta,
   writeMeta,
   type NotificationSettings,
   type PushSubscriptionRecord,
+  type RecurringReminder,
   type WebhookKind,
 } from './db'
+import { computeNextFireAt } from './recurring'
 
 export interface NotificationPayload {
   title: string
   body: string
   tag: string
   url: string
-  event: 'start' | 'end' | 'test'
+  event: 'start' | 'end' | 'recurring' | 'test'
   noteId?: number
+  reminderId?: number
   targetAt?: string
 }
 
@@ -122,6 +127,7 @@ const buildWebhookBody = (kind: Exclude<WebhookKind, 'auto'>, payload: Notificat
     body: payload.body,
     event: payload.event,
     note_id: payload.noteId ?? null,
+    reminder_id: payload.reminderId ?? null,
     target_at: payload.targetAt ?? null,
     sent_at: new Date().toISOString(),
   }
@@ -230,13 +236,25 @@ const buildNotePayload = (noteId: number, content: string, kind: 'start' | 'end'
   }
 }
 
+const buildRecurringPayload = (reminder: RecurringReminder, targetAt: string): NotificationPayload => ({
+  title: reminder.icon ? `${reminder.icon} ${reminder.title}` : reminder.title,
+  body: reminder.message || '定期提醒时间到啦',
+  tag: `stacknote-recurring-${reminder.id}-${targetAt}`,
+  url: '/',
+  event: 'recurring',
+  reminderId: reminder.id,
+  targetAt,
+})
+
 export const checkDueNotifications = async (now = new Date()) => {
   if (checking) return
   checking = true
   try {
     const nowMs = now.getTime()
+    const nowIso = now.toISOString()
     const notes = listScheduledActiveNotes()
-    if (!notes.length) return
+    const dueReminders = listDueRecurringReminders(nowIso)
+    if (!notes.length && !dueReminders.length) return
 
     const doneCache = new Map<number, Set<string>>()
     const settingsCache = new Map<number, NotificationSettings>()
@@ -291,10 +309,55 @@ export const checkDueNotifications = async (now = new Date()) => {
         if (hasWebhook) tasks.push(sendWebhook(settings, payload))
       }
     }
+
+    for (const reminder of dueReminders) {
+      const fireAtIso = reminder.next_fire_at
+      if (!fireAtIso) continue
+      const fireAtMs = Date.parse(fireAtIso)
+      const nextFireAt = computeNextFireAt(reminder, now)
+      if (Number.isNaN(fireAtMs) || nowMs - fireAtMs > GRACE_MS) {
+        advanceRecurringReminderFire(reminder.id, fireAtIso, nextFireAt, null)
+        continue
+      }
+      if (!advanceRecurringReminderFire(reminder.id, fireAtIso, nextFireAt, fireAtIso)) continue
+
+      const settings = getSettings(reminder.user_id)
+      const subs = getSubs(reminder.user_id)
+      const hasWebhook = settings.webhook_enabled && isValidHttpUrl(normalizeWebhookUrl(settings.webhook_url, settings.webhook_type))
+      const payload = buildRecurringPayload(reminder, fireAtIso)
+
+      if ((reminder.channel === 'all' || reminder.channel === 'browser') && subs.length) {
+        tasks.push(sendWebPushToSubscriptions(subs, payload))
+      }
+      if ((reminder.channel === 'all' || reminder.channel === 'webhook') && hasWebhook) {
+        tasks.push(sendWebhook(settings, payload))
+      }
+    }
+
     if (tasks.length) await Promise.allSettled(tasks)
   } finally {
     checking = false
   }
+}
+
+export const sendTestRecurringReminder = async (uid: number, reminder: RecurringReminder) => {
+  const settings = getNotificationSettings(uid)
+  const subs = listPushSubscriptions(uid)
+  const payload: NotificationPayload = {
+    title: reminder.icon ? `${reminder.icon} ${reminder.title}（测试）` : `${reminder.title}（测试）`,
+    body: reminder.message || '定期提醒通道工作正常，到点后会像这样提醒你。',
+    tag: `stacknote-recurring-test-${reminder.id}-${Date.now()}`,
+    url: '/',
+    event: 'recurring',
+    reminderId: reminder.id,
+  }
+  const sendPush = reminder.channel === 'all' || reminder.channel === 'browser'
+  const sendHook = reminder.channel === 'all' || reminder.channel === 'webhook'
+  const [push, webhook] = await Promise.all([
+    sendPush ? sendWebPushToSubscriptions(subs, payload) : Promise.resolve(null),
+    sendHook ? sendWebhook(settings, payload) : Promise.resolve(null),
+  ])
+  return { push, webhook }
 }
 
 export const sendTestNotification = async (uid: number, channel: 'all' | 'push' | 'webhook' = 'all') => {

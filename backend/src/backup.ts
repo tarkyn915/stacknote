@@ -1,7 +1,25 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { COLORS, PRIORITIES, exportUserData, ownsLegacyUploads, restoreUserData, type BackupNote, type Color, type Column, type NoteGroup, type Priority, type Tag } from './db'
+import {
+  COLORS,
+  PRIORITIES,
+  RECURRING_CHANNELS,
+  RECURRING_MODES,
+  exportUserData,
+  ownsLegacyUploads,
+  restoreUserData,
+  type BackupNote,
+  type BackupReminder,
+  type Color,
+  type Column,
+  type NoteGroup,
+  type Priority,
+  type RecurringChannel,
+  type RecurringMode,
+  type Tag,
+} from './db'
+import { normalizeFixedTimes, normalizeTimezone, normalizeWeekdays, parseHHMM } from './recurring'
 
 const FORMAT = 'sticky-notes-backup'
 const VERSION = 1
@@ -28,6 +46,7 @@ export interface UserBackup {
   columns: Column[]
   tags: Tag[]
   groups: NoteGroup[]
+  reminders?: BackupReminder[]
   images: BackupImage[]
 }
 
@@ -200,6 +219,51 @@ export const validateUserBackup = (value: unknown): UserBackup => {
     }
   }
 
+  if (value.reminders !== undefined && (!Array.isArray(value.reminders) || value.reminders.length > 200)) {
+    throw new BackupError('备份文件中的定期提醒数据无效')
+  }
+  const reminders = value.reminders === undefined
+    ? undefined
+    : (value.reminders as unknown[]).map((item): BackupReminder => {
+        if (
+          !isRecord(item) ||
+          typeof item.title !== 'string' || !item.title.trim() || item.title.trim().length > 40 ||
+          typeof item.message !== 'string' || item.message.length > 200 ||
+          typeof item.icon !== 'string' || item.icon.length > 16 ||
+          typeof item.enabled !== 'boolean' ||
+          typeof item.mode !== 'string' || !(RECURRING_MODES as readonly string[]).includes(item.mode) ||
+          typeof item.interval_minutes !== 'number' || !Number.isFinite(item.interval_minutes) ||
+          typeof item.active_start !== 'string' || parseHHMM(item.active_start) === null ||
+          typeof item.active_end !== 'string' || parseHHMM(item.active_end) === null ||
+          !(item.quiet_start === null || (typeof item.quiet_start === 'string' && parseHHMM(item.quiet_start) !== null)) ||
+          !(item.quiet_end === null || (typeof item.quiet_end === 'string' && parseHHMM(item.quiet_end) !== null)) ||
+          typeof item.channel !== 'string' || !(RECURRING_CHANNELS as readonly string[]).includes(item.channel) ||
+          typeof item.pin_to_board !== 'boolean' ||
+          !isDate(item.created_at) || !isDate(item.updated_at)
+        ) {
+          throw new BackupError('备份文件中的定期提醒数据无效')
+        }
+        return {
+          title: item.title.trim(),
+          message: item.message.trim(),
+          icon: item.icon.trim() || '⏰',
+          enabled: item.enabled,
+          mode: item.mode as RecurringMode,
+          interval_minutes: Math.max(1, Math.min(720, Math.round(item.interval_minutes))),
+          fixed_times: normalizeFixedTimes(item.fixed_times),
+          active_start: item.active_start,
+          active_end: item.active_end,
+          quiet_start: item.quiet_start,
+          quiet_end: item.quiet_end,
+          weekdays: normalizeWeekdays(item.weekdays),
+          timezone: normalizeTimezone(item.timezone),
+          channel: item.channel as RecurringChannel,
+          pin_to_board: item.pin_to_board,
+          created_at: item.created_at,
+          updated_at: item.updated_at,
+        }
+      })
+
   return {
     format: FORMAT,
     version: VERSION,
@@ -208,6 +272,7 @@ export const validateUserBackup = (value: unknown): UserBackup => {
     columns,
     tags,
     groups,
+    ...(reminders !== undefined ? { reminders } : {}),
     images,
   }
 }
@@ -235,7 +300,13 @@ export const restoreUserBackup = (uid: number, backup: UserBackup, uploadDir: st
       ...note,
       content: note.content.replace(new RegExp(IMAGE_REFERENCE.source, 'gi'), (_match, prefix: string, source: string) => prefix + (urlMap.get(source) ?? source)),
     }))
-    restoreUserData(uid, { notes, columns: backup.columns, tags: backup.tags, groups: backup.groups })
+    restoreUserData(uid, {
+      notes,
+      columns: backup.columns,
+      tags: backup.tags,
+      groups: backup.groups,
+      ...(backup.reminders !== undefined ? { reminders: backup.reminders } : {}),
+    })
   } catch (error) {
     for (const filename of newFiles) {
       try { fs.unlinkSync(path.join(userDir, filename)) } catch {}

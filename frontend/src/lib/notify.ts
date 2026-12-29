@@ -1,9 +1,10 @@
 import { api } from './api'
 import { parseTime } from './time'
 import { toast } from './toast'
-import type { Column, Note, NotificationSettings } from '../types'
+import type { Column, Note, NotificationSettings, RecurringReminder } from '../types'
 
 const GRACE_MS = 15 * 60 * 1000
+const RECURRING_RECENT_MS = 90 * 1000
 const fgStorageKey = (uid: number) => `notified-fg:${uid}`
 
 const urlBase64ToUint8Array = (base64String: string): Uint8Array<ArrayBuffer> => {
@@ -210,6 +211,54 @@ export const checkForegroundReminders = (
       playReminderChime()
       showLocalNotification(title, body, tag)
     }
+  }
+
+  if (changed) writeSeen(uid, seenList)
+}
+
+export const checkForegroundRecurringReminders = (
+  uid: number,
+  reminders: RecurringReminder[],
+  onTriggered?: (reminder: RecurringReminder, slotAt: string) => void,
+) => {
+  if (!reminders.length) return
+  const nowMs = Date.now()
+  const seenList = readSeen(uid)
+  const seen = new Set(seenList)
+  let changed = false
+
+  for (const reminder of reminders) {
+    if (!reminder.enabled || reminder.channel === 'webhook') continue
+
+    let slotAt: string | null = null
+    if (reminder.next_fire_at) {
+      const nextMs = parseTime(reminder.next_fire_at).getTime()
+      if (!Number.isNaN(nextMs) && nowMs >= nextMs && nowMs - nextMs <= GRACE_MS) {
+        slotAt = reminder.next_fire_at
+      }
+    }
+    if (!slotAt && reminder.last_fired_at) {
+      const lastMs = parseTime(reminder.last_fired_at).getTime()
+      if (!Number.isNaN(lastMs) && nowMs >= lastMs && nowMs - lastMs <= RECURRING_RECENT_MS) {
+        slotAt = reminder.last_fired_at
+      }
+    }
+    if (!slotAt) continue
+
+    const key = `rec:${reminder.id}:${slotAt}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    seenList.push(key)
+    changed = true
+
+    const title = reminder.icon ? `${reminder.icon} ${reminder.title}` : reminder.title
+    const body = reminder.message || '定期提醒时间到啦'
+    const tag = `stacknote-recurring-${reminder.id}-${slotAt}`
+
+    playReminderChime()
+    showLocalNotification(title, body, tag)
+    if (onTriggered) onTriggered(reminder, slotAt)
+    else toast(`${title}：${body}`)
   }
 
   if (changed) writeSeen(uid, seenList)
